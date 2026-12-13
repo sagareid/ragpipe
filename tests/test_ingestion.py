@@ -49,3 +49,11 @@ def test_excluded_and_unknown_extensions(corpus):
 def test_missing_path_is_error(tmp_path):
     r = ingest_files(IngestionConfig(paths=[tmp_path / "nope"]))
     assert r.documents == [] and any("nope" in e for e in r.errors)
+
+
+def test_symlink_out_of_root_skipped(corpus, tmp_path):
+    secret = tmp_path / "secret.md"
+    secret.write_text("private key material")
+    (corpus / "link.md").symlink_to(secret)
+    names = [f.name for f in discover_files([corpus], ["*.md"])]
+    assert "secret.md" not in names and "link.md" not in names and "sample.md" in names

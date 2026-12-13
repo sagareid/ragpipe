@@ -89,9 +89,16 @@ Reply:
 `failed` means the pipeline ran but a source produced nothing or chunk validation failed;
 `error` means the request was rejected (bad YAML/config, forbidden path, unknown `resume`).
 
-**Paths are restricted**, because other agents choose them: `ingestion.paths` must be inside
-`RAGPIPE_ALLOWED_ROOTS` (default `./corpus`; several roots separated by `:`) and `output_dir`
-inside `RAGPIPE_DATA_ROOT` (default `./data`).
+**Limits for agent callers**, because other agents choose the config:
+
+- `ingestion.paths` must be inside `RAGPIPE_ALLOWED_ROOTS` (default `./corpus`; several roots
+  separated by `:`). Symlinks that lead outside a folder are skipped.
+- `output_dir` must be a subfolder of `RAGPIPE_DATA_ROOT` (default `./data`), e.g. `./data/my-run`.
+  Two calls on the same `output_dir` at once: the second gets `error: ... busy`.
+- Crawling is off for agents until you set `RAGPIPE_ALLOWED_HOSTS` (e.g. `docs.example.com,example.org`);
+  seeds, sitemaps and `allowed_domains` must be within those hosts, and `respect_robots` stays on.
+- `resume` re-checks the stored run's config against the same limits. A run_id works like a
+  password for that run: share it only with the agent that should continue it.
 
 **Call it in-process (Python):**
 

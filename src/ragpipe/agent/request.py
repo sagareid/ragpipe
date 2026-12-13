@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+from urllib.parse import urlsplit
 
 from ragpipe.config import Config
+from ragpipe.crawling.urls import in_allowed_domains
 
 STAGES = ("ingest", "crawl", "chunk")
 _FENCE = re.compile(r"^\s*`{3}[\w-]*\s*\n(.*?)\n\s*`{3}\s*$", re.DOTALL)
@@ -77,3 +79,30 @@ def check_paths(config: Config) -> None:
     out, root = Path(config.output_dir).resolve(), data_root()
     if not out.is_relative_to(root):
         raise ValueError(f"output_dir {config.output_dir} is outside {root}")
+    if out == root:
+        raise ValueError(f"output_dir must be a subfolder of {root} (e.g. {root / 'my-run'}), "
+                         "so callers do not overwrite each other's output")
+
+
+def allowed_hosts() -> list[str]:
+    raw = os.environ.get("RAGPIPE_ALLOWED_HOSTS", "")
+    return [h.strip().lower() for h in re.split(r"[,\s]+", raw) if h.strip()]
+
+
+def check_crawl(config: Config, stages: list[str]) -> None:
+    """Agent callers may only crawl hosts the server owner allowed (no SSRF)."""
+    crawl = config.crawling
+    if "crawl" not in stages or not (crawl.seeds or crawl.sitemaps):
+        return
+    hosts = allowed_hosts()
+    if not hosts:
+        raise ValueError("crawling is disabled for agent calls; the server owner must set "
+                         "RAGPIPE_ALLOWED_HOSTS to the sites agents may crawl")
+    for url in [*crawl.seeds, *crawl.sitemaps]:
+        if not in_allowed_domains(url, hosts):
+            raise ValueError(f"crawl host {urlsplit(url).hostname} is not in RAGPIPE_ALLOWED_HOSTS")
+    for domain in crawl.allowed_domains:
+        if not in_allowed_domains(f"http://{domain}/", hosts):
+            raise ValueError(f"allowed_domains entry {domain} is not in RAGPIPE_ALLOWED_HOSTS")
+    if not crawl.respect_robots:
+        raise ValueError("respect_robots cannot be turned off for agent calls")

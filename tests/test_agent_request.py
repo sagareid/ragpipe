@@ -52,3 +52,65 @@ def test_paths_inside_roots_ok(tmp_path, monkeypatch):
     monkeypatch.setenv("RAGPIPE_ALLOWED_ROOTS", str(tmp_path / "corpus"))
     monkeypatch.setenv("RAGPIPE_DATA_ROOT", str(tmp_path / "data"))
     check_paths(parse_request(f"ingestion: {{paths: ['{tmp_path / 'corpus' / 'a'}']}}\noutput_dir: '{tmp_path / 'data' / 'run1'}'").config)
+
+
+from ragpipe.agent.request import check_crawl
+
+
+def _env(monkeypatch, tmp_path, hosts=None):
+    monkeypatch.setenv("RAGPIPE_ALLOWED_ROOTS", str(tmp_path / "corpus"))
+    monkeypatch.setenv("RAGPIPE_DATA_ROOT", str(tmp_path / "data"))
+    if hosts is None:
+        monkeypatch.delenv("RAGPIPE_ALLOWED_HOSTS", raising=False)
+    else:
+        monkeypatch.setenv("RAGPIPE_ALLOWED_HOSTS", hosts)
+
+
+def test_crawl_disabled_without_allowed_hosts(tmp_path, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    req = parse_request("crawling: {seeds: ['https://docs.example.com/']}")
+    with pytest.raises(ValueError, match="RAGPIPE_ALLOWED_HOSTS"):
+        check_crawl(req.config, req.stages)
+
+
+def test_crawl_host_not_allowed(tmp_path, monkeypatch):
+    _env(monkeypatch, tmp_path, "example.com")
+    req = parse_request("crawling: {seeds: ['http://169.254.169.254/latest/meta-data/']}")
+    with pytest.raises(ValueError, match="169.254.169.254"):
+        check_crawl(req.config, req.stages)
+
+
+def test_crawl_allowed_host_ok(tmp_path, monkeypatch):
+    _env(monkeypatch, tmp_path, "example.com,other.org")
+    req = parse_request("crawling: {seeds: ['https://docs.example.com/'], sitemaps: ['https://other.org/sitemap.xml']}")
+    check_crawl(req.config, req.stages)
+
+
+def test_crawl_allowed_domains_must_be_within_hosts(tmp_path, monkeypatch):
+    _env(monkeypatch, tmp_path, "example.com")
+    req = parse_request("crawling: {seeds: ['https://example.com/'], allowed_domains: ['example.com', 'localhost']}")
+    with pytest.raises(ValueError, match="localhost"):
+        check_crawl(req.config, req.stages)
+
+
+def test_crawl_must_respect_robots(tmp_path, monkeypatch):
+    _env(monkeypatch, tmp_path, "example.com")
+    req = parse_request("crawling: {seeds: ['https://example.com/'], respect_robots: false}")
+    with pytest.raises(ValueError, match="respect_robots"):
+        check_crawl(req.config, req.stages)
+
+
+def test_crawl_config_ignored_when_stage_not_requested(tmp_path, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    req = parse_request("crawling: {seeds: ['http://127.0.0.1/']}\nstages: [ingest, chunk]")
+    check_crawl(req.config, req.stages)
+
+
+def test_output_dir_must_be_subfolder(tmp_path, monkeypatch):
+    _env(monkeypatch, tmp_path)
+    for out in [str(tmp_path / "data"), None]:
+        text = "{}" if out is None else f"output_dir: '{out}'"
+        with pytest.raises(ValueError, match="subfolder"):
+            if out is None:
+                monkeypatch.chdir(tmp_path)  # default output_dir 'data' == data root
+            check_paths(parse_request(text).config)

@@ -30,7 +30,13 @@ def discover_files(paths: list[Path], include: list[str]) -> list[Path]:
     found: set[Path] = set()
     for root in paths:
         root = Path(root)
-        candidates = [root] if root.is_file() else (p for p in root.rglob("*") if p.is_file())
+        if root.is_file():
+            candidates = [root]
+        else:
+            # skip symlinks that lead outside the folder (e.g. inside a cloned repo)
+            base = root.resolve()
+            candidates = (p for p in root.rglob("*")
+                          if p.is_file() and p.resolve().is_relative_to(base))
         found.update(p.resolve() for p in candidates if _wanted(p, include))
     return sorted(found)
 

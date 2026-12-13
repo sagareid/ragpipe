@@ -1,6 +1,9 @@
 {
   "dependencies": ["."],
   "graphs": {
-    "ingestion_agent": "./src/ragpipe/agent/graph.py:graph"
+    "ingestion_agent": {
+      "path": "./src/ragpipe/agent/graph.py:graph",
+      "description": "Runs the ragpipe ingestion pipeline (load files and/or crawl allowed sites, then chunk recursively or small-to-big). Send ONE text message whose content is a YAML (or JSON) config: keys ingestion {paths}, crawling {seeds, sitemaps, ...}, chunking {strategy: recursive|small_to_big, length_fn, params}, output_dir (a subfolder of the server's data root), optional stages [ingest, crawl, chunk] and resume <run_id>. Replies with JSON: status ok|failed|error, run_id, counts, paths, errors, message."
+    }
   }
 }

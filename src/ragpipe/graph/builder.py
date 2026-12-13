@@ -55,3 +55,14 @@ def run_pipeline(config: Config, stages: Sequence[str], run_id: str | None = Non
             "counts": {}, "errors": []}
         state = graph.invoke(initial, run_cfg)
     return {**state, "run_id": run_id}
+
+
+def stored_run(output_dir: Path, run_id: str) -> dict | None:
+    """The saved state (config, stages, ...) of a checkpointed run, or None if unknown."""
+    db = Path(output_dir) / "checkpoints.sqlite"
+    if not db.exists():
+        return None
+    with SqliteSaver.from_conn_string(str(db)) as saver:
+        values = build_ingestion_graph(saver).get_state(
+            {"configurable": {"thread_id": run_id}}).values
+    return values or None
