@@ -1,0 +1,17 @@
+# LegalBench-RAG subset: privacy_qa + contractnli (start small; add cuad/maud later).
+ingestion:
+  paths:
+    - ./corpus/legalbenchrag/data/corpus/privacy_qa
+    - ./corpus/legalbenchrag/data/corpus/contractnli
+  include: ["*.txt"]
+
+chunking:
+  strategy: small_to_big
+  length_fn: tokens
+  params:
+    parent_chunk_size: 1024
+    parent_overlap: 0
+    child_chunk_size: 256
+    child_overlap: 32
+
+output_dir: ./data/legalbench

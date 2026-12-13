@@ -5,3 +5,7 @@ data/
 __pycache__/
 *.egg-info/
 .pytest_cache/
+
+# user corpus (cloned repos, downloaded datasets) stays out of this repo
+corpus/*
+!corpus/.gitkeep
