@@ -41,6 +41,23 @@ def _reply_text(result: dict) -> str:
     raise RuntimeError(f"A2A response has no text reply: {json.dumps(result)[:500]}")
 
 
+def resolve_assistant_id(assistant_id: str, base_url: str = DEFAULT_URL) -> str:
+    """A2A needs the assistant's UUID; map a graph name (e.g. ``ingestion_agent``) to it."""
+    try:
+        uuid.UUID(assistant_id)
+        return assistant_id
+    except ValueError:
+        pass
+    with httpx.Client(timeout=30) as client:
+        resp = client.post(f"{base_url}/assistants/search",
+                           json={"graph_id": assistant_id, "limit": 1})
+        resp.raise_for_status()
+        found = resp.json()
+    if not found:
+        raise RuntimeError(f"no assistant for graph {assistant_id!r} at {base_url}")
+    return found[0]["assistant_id"]
+
+
 def call_agent(payload: str, base_url: str = DEFAULT_URL, assistant_id: str = DEFAULT_ASSISTANT,
                context_id: str | None = None, timeout_s: float = 3600) -> dict[str, Any]:
     """Send ``payload`` as one A2A message and return the agent's JSON result."""
@@ -53,8 +70,9 @@ def call_agent(payload: str, base_url: str = DEFAULT_URL, assistant_id: str = DE
         message["contextId"] = context_id
     request = {"jsonrpc": "2.0", "id": str(uuid.uuid4()), "method": "message/send",
                "params": {"message": message}}
+    target = resolve_assistant_id(assistant_id, base_url)
     with httpx.Client(timeout=timeout_s) as client:
-        resp = client.post(f"{base_url}/a2a/{assistant_id}", json=request)
+        resp = client.post(f"{base_url}/a2a/{target}", json=request)
         resp.raise_for_status()
         body = resp.json()
     if "error" in body:
@@ -66,6 +84,6 @@ def call_agent(payload: str, base_url: str = DEFAULT_URL, assistant_id: str = DE
 def agent_card(base_url: str = DEFAULT_URL, assistant_id: str = DEFAULT_ASSISTANT) -> dict:
     with httpx.Client(timeout=30) as client:
         resp = client.get(f"{base_url}/.well-known/agent-card.json",
-                          params={"assistant_id": assistant_id})
+                          params={"assistant_id": resolve_assistant_id(assistant_id, base_url)})
         resp.raise_for_status()
         return resp.json()

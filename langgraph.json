@@ -1,0 +1,6 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "ingestion_agent": "./src/ragpipe/agent/graph.py:graph"
+  }
+}

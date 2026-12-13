@@ -62,3 +62,57 @@ to a host, retries 5xx errors. Sitemaps must be plain XML (`.gz` is not supporte
 .venv/bin/pytest            # offline suite
 .venv/bin/pytest -m network # tests that download the tokenizer
 ```
+
+## Agent (A2A): let other agents call the pipeline
+
+The pipeline is also an agent, `ingestion_agent`. A calling agent fills in the same YAML
+config you would put in a file and sends it as the text of its message; the agent runs
+the pipeline (no LLM involved) and replies with JSON.
+
+Payload (YAML or JSON; a ```` ```yaml ```` fence is fine):
+
+```yaml
+ingestion: {paths: [./corpus/legalbenchrag/data/corpus/privacy_qa]}
+chunking: {strategy: small_to_big, length_fn: tokens}
+output_dir: ./data/legalbench
+stages: [ingest, chunk]   # optional, default: ingest, crawl, chunk
+resume: <run_id>          # optional: continue a failed run
+```
+
+Reply:
+
+```json
+{"status": "ok | failed | error", "run_id": "...", "counts": {"documents": 101, "chunks": 1224, "parents": 278},
+ "paths": {"documents": "...", "chunks": "...", "parents": "..."}, "errors": [{"stage": "...", "message": "..."}], "message": "..."}
+```
+
+`failed` means the pipeline ran but a source produced nothing or chunk validation failed;
+`error` means the request was rejected (bad YAML/config, forbidden path, unknown `resume`).
+
+**Paths are restricted**, because other agents choose them: `ingestion.paths` must be inside
+`RAGPIPE_ALLOWED_ROOTS` (default `./corpus`; several roots separated by `:`) and `output_dir`
+inside `RAGPIPE_DATA_ROOT` (default `./data`).
+
+**Call it in-process (Python):**
+
+```python
+from langchain_core.messages import HumanMessage
+from ragpipe.agent.graph import graph
+out = graph.invoke({"messages": [HumanMessage(content=open("configs/legalbench.yaml").read())]})
+print(out["messages"][-1].content)
+```
+
+**Call it over A2A** (LangGraph Agent Server):
+
+```bash
+.venv/bin/langgraph dev --no-browser          # serves http://127.0.0.1:2024
+.venv/bin/python examples/call_ingestion_agent.py configs/legalbench.yaml
+```
+
+- Endpoint: `POST http://127.0.0.1:2024/a2a/<assistant_uuid>` (JSON-RPC `message/send`). The server
+  creates one assistant per graph; A2A needs its UUID, which `call_agent` looks up for you from
+  the graph name (`POST /assistants/search` with `{"graph_id": "ingestion_agent"}`).
+- Agent card: `GET http://127.0.0.1:2024/.well-known/agent-card.json?assistant_id=<assistant_uuid>`.
+- From your own agent: `ragpipe.agent.client.call_agent(build_payload(config_dict))`.
+- A2A `contextId` must be a UUID (omit it on the first call).
+- To turn A2A off, add `"http": {"disable_a2a": true}` to `langgraph.json`.

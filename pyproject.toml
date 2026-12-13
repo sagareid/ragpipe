@@ -28,7 +28,7 @@ dependencies = [
 
 [project.optional-dependencies]
 tokens = ["transformers"]
-dev = ["pytest", "pytest-asyncio", "respx", "fpdf2", "python-docx"]
+dev = ["pytest", "pytest-asyncio", "respx", "fpdf2", "python-docx", "langgraph-cli[inmem]"]
 
 [project.scripts]
 ragpipe = "ragpipe.cli:app"

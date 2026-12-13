@@ -9,3 +9,4 @@ __pycache__/
 # user corpus (cloned repos, downloaded datasets) stays out of this repo
 corpus/*
 !corpus/.gitkeep
+.langgraph_api/
