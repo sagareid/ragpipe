@@ -20,6 +20,9 @@ FILES_DOCS = "documents.files.jsonl"
 WEB_DOCS = "documents.web.jsonl"
 DOCUMENTS = "documents.jsonl"
 
+# Errors from these stages mean the run failed; the rest are warnings.
+FAILING_STAGES = {"validate", "ingest_failed", "crawl_failed"}
+
 
 def _cfg(state: PipelineState) -> Config:
     return Config.model_validate(state["config"])

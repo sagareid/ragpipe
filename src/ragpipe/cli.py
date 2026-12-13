@@ -11,11 +11,9 @@ from pydantic import ValidationError
 
 from ragpipe.config import load_config
 from ragpipe.graph.builder import run_pipeline
+from ragpipe.graph.nodes import FAILING_STAGES
 
 app = typer.Typer(help="RAG pipeline: ingest files, crawl the web, chunk documents.", no_args_is_help=True)
-
-# Errors from these stages fail the command (exit 1); the rest are warnings.
-FAILING_STAGES = {"validate", "ingest_failed", "crawl_failed"}
 
 ConfigOpt = typer.Option(..., "--config", "-c", help="Path to the YAML config.")
 SetOpt = typer.Option(None, "--set", help="Override a config value, e.g. chunking.params.chunk_size=500 (repeatable).")
