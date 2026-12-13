@@ -42,3 +42,4 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = ["network: needs internet"]
 addopts = "-m 'not network'"
+filterwarnings = ["ignore:.*langchain-community. is being sunset:DeprecationWarning"]
