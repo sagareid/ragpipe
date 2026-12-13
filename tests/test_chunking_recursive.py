@@ -67,3 +67,32 @@ def test_token_length_function():
     cfg = ChunkingConfig(strategy="recursive", length_fn="tokens", params={"chunk_size": 64, "chunk_overlap": 8})
     fn = length_function(cfg)
     assert all(fn(c.page_content) <= 64 for c in CHUNKERS["recursive"]([DOC], cfg).chunks)
+
+
+WORDS = " ".join(f"w{i}" for i in range(400))
+WDOC = Document(page_content=WORDS, metadata={"doc_id": "dw", "source": "w.txt"})
+
+
+def test_offsets_correct_when_length_is_not_chars(monkeypatch):
+    # Overlap counted in words (like tokens) must not break start_index (LangChain treats it as chars).
+    from ragpipe.chunking import splitters
+    monkeypatch.setattr(splitters, "length_function", lambda chunking: lambda t: len(t.split()))
+    cfg = ChunkingConfig(strategy="recursive", params={"chunk_size": 50, "chunk_overlap": 10})
+    out = CHUNKERS["recursive"]([WDOC], cfg)
+    assert len(out.chunks) > 1
+    for c in out.chunks:
+        s = c.metadata["start_index"]
+        assert s >= 0 and WORDS[s:s + len(c.page_content)] == c.page_content
+
+
+def test_size_limit_holds_for_non_additive_length(monkeypatch):
+    # Real tokenizers are not additive: a joined chunk can count more than its pieces did.
+    from ragpipe.chunking import splitters
+    fn = lambda t: len(t.split()) + (3 if len(t) > 60 else 0)
+    monkeypatch.setattr(splitters, "length_function", lambda chunking: fn)
+    cfg = ChunkingConfig(strategy="recursive", params={"chunk_size": 50, "chunk_overlap": 0})
+    out = CHUNKERS["recursive"]([WDOC], cfg)
+    assert out.chunks and all(fn(c.page_content) <= 50 for c in out.chunks)
+    for c in out.chunks:
+        s = c.metadata["start_index"]
+        assert WORDS[s:s + len(c.page_content)] == c.page_content

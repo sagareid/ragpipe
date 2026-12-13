@@ -39,5 +39,4 @@ def build_splitter(
         chunk_overlap=chunk_overlap,
         separators=separators,
         length_function=length_function(chunking),
-        add_start_index=True,
     )

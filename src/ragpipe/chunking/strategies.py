@@ -7,6 +7,7 @@ from typing import Callable
 
 from langchain_core.documents import Document
 
+from ragpipe.chunking import splitters
 from ragpipe.chunking.splitters import build_splitter
 from ragpipe.config import ChunkingConfig
 from ragpipe.io import content_hash, make_id
@@ -29,20 +30,52 @@ def register(name: str) -> Callable[[Chunker], Chunker]:
     return deco
 
 
-def _split(splitter, text: str) -> list[tuple[str, int]]:
-    """(chunk_text, offset_in_text) pairs, empty chunks dropped."""
-    pieces = splitter.create_documents([text])
-    return [(p.page_content, p.metadata["start_index"]) for p in pieces if p.page_content.strip()]
+def _pieces(chunking: ChunkingConfig, size: int, overlap: int, separators, text: str) -> list[str]:
+    """Split text, re-splitting any piece the real length function says is too long.
+
+    LangChain's splitter adds up piece lengths, which is exact for characters but not
+    for tokenizers (a joined chunk can count more tokens than its parts).
+    """
+    measure = splitters.length_function(chunking)
+    out: list[str] = []
+    for chunk in build_splitter(chunking, size, overlap, separators).split_text(text):
+        excess = measure(chunk) - size
+        if excess <= 0 or size == 1:
+            out.append(chunk)
+        else:
+            out.extend(_pieces(chunking, max(1, size - excess), 0, separators, chunk))
+    return out
+
+
+def _split(chunking: ChunkingConfig, size: int, overlap: int, text: str,
+           separators=None) -> list[tuple[str, int]]:
+    """(chunk_text, offset_in_text) pairs, empty chunks dropped.
+
+    Offsets are found by searching forward from the previous chunk's start. LangChain's
+    add_start_index subtracts chunk_overlap from a character offset, which is wrong when
+    lengths are measured in tokens.
+    """
+    located: list[tuple[str, int]] = []
+    search_from = 0
+    for piece in _pieces(chunking, size, overlap, separators, text):
+        if not piece.strip():
+            continue
+        start = text.find(piece, search_from)
+        if start < 0:
+            start = text.find(piece)
+        located.append((piece, start))
+        if start >= 0:
+            search_from = start + 1
+    return located
 
 
 @register("recursive")
 def chunk_recursive(docs: list[Document], chunking: ChunkingConfig) -> ChunkOutput:
     p = chunking.params
-    splitter = build_splitter(chunking, p.chunk_size, p.chunk_overlap, p.separators)
     chunks = []
     for doc in docs:
         doc_id = doc.metadata["doc_id"]
-        for index, (text, start) in enumerate(_split(splitter, doc.page_content)):
+        for index, (text, start) in enumerate(_split(chunking, p.chunk_size, p.chunk_overlap, doc.page_content, p.separators)):
             meta = {
                 **doc.metadata,
                 "strategy": "recursive",
@@ -58,13 +91,11 @@ def chunk_recursive(docs: list[Document], chunking: ChunkingConfig) -> ChunkOutp
 def chunk_small_to_big(docs: list[Document], chunking: ChunkingConfig) -> ChunkOutput:
     """Parents for the LLM, children (pointing at their parent) for search."""
     p = chunking.params
-    parent_splitter = build_splitter(chunking, p.parent_chunk_size, p.parent_overlap)
-    child_splitter = build_splitter(chunking, p.child_chunk_size, p.child_overlap)
     parents, children = [], []
     for doc in docs:
         doc_id = doc.metadata["doc_id"]
         child_index = 0
-        for parent_index, (parent_text, parent_start) in enumerate(_split(parent_splitter, doc.page_content)):
+        for parent_index, (parent_text, parent_start) in enumerate(_split(chunking, p.parent_chunk_size, p.parent_overlap, doc.page_content)):
             parent_id = make_id(doc_id, "small_to_big", str(parent_start), content_hash(parent_text))
             parents.append(Document(page_content=parent_text, metadata={
                 **doc.metadata,
@@ -74,7 +105,7 @@ def chunk_small_to_big(docs: list[Document], chunking: ChunkingConfig) -> ChunkO
                 "start_index": parent_start,
                 "chunk_id": parent_id,
             }))
-            for text, offset in _split(child_splitter, parent_text):
+            for text, offset in _split(chunking, p.child_chunk_size, p.child_overlap, parent_text):
                 start = parent_start + offset
                 children.append(Document(page_content=text, metadata={
                     **doc.metadata,
