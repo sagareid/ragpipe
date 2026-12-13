@@ -52,3 +52,38 @@ def chunk_recursive(docs: list[Document], chunking: ChunkingConfig) -> ChunkOutp
             }
             chunks.append(Document(page_content=text, metadata=meta))
     return ChunkOutput(chunks=chunks)
+
+
+@register("small_to_big")
+def chunk_small_to_big(docs: list[Document], chunking: ChunkingConfig) -> ChunkOutput:
+    """Parents for the LLM, children (pointing at their parent) for search."""
+    p = chunking.params
+    parent_splitter = build_splitter(chunking, p.parent_chunk_size, p.parent_overlap)
+    child_splitter = build_splitter(chunking, p.child_chunk_size, p.child_overlap)
+    parents, children = [], []
+    for doc in docs:
+        doc_id = doc.metadata["doc_id"]
+        child_index = 0
+        for parent_index, (parent_text, parent_start) in enumerate(_split(parent_splitter, doc.page_content)):
+            parent_id = make_id(doc_id, "small_to_big", str(parent_start), content_hash(parent_text))
+            parents.append(Document(page_content=parent_text, metadata={
+                **doc.metadata,
+                "strategy": "small_to_big",
+                "level": "parent",
+                "chunk_index": parent_index,
+                "start_index": parent_start,
+                "chunk_id": parent_id,
+            }))
+            for text, offset in _split(child_splitter, parent_text):
+                start = parent_start + offset
+                children.append(Document(page_content=text, metadata={
+                    **doc.metadata,
+                    "strategy": "small_to_big",
+                    "level": "child",
+                    "parent_id": parent_id,
+                    "chunk_index": child_index,
+                    "start_index": start,
+                    "chunk_id": make_id(parent_id, "child", str(start), content_hash(text)),
+                }))
+                child_index += 1
+    return ChunkOutput(chunks=children, parents=parents)
