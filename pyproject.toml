@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ragpipe"
+version = "0.1.0"
+description = "RAG ingestion, web crawling and chunking pipeline (LangChain + LangGraph)"
+requires-python = ">=3.12"
+dependencies = [
+    "langgraph",
+    "langgraph-checkpoint-sqlite",
+    "langchain-core",
+    "langchain-community",
+    "langchain-text-splitters",
+    "pypdf",
+    "docx2txt",
+    "beautifulsoup4",
+    "lxml",
+    "chardet",
+    "httpx",
+    "trafilatura",
+    "protego",
+    "pydantic>=2",
+    "pyyaml",
+    "typer",
+]
+
+[project.optional-dependencies]
+tokens = ["transformers"]
+dev = ["pytest", "pytest-asyncio", "respx", "fpdf2", "python-docx"]
+
+[project.scripts]
+ragpipe = "ragpipe.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["network: needs internet"]
+addopts = "-m 'not network'"

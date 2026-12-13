@@ -1,0 +1,125 @@
+"""Pipeline configuration: YAML file validated by pydantic, with CLI overrides."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Literal, Sequence
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class IngestionConfig(_Model):
+    paths: list[Path] = []
+    include: list[str] = ["*.pdf", "*.docx", "*.md", "*.txt", "*.html", "*.htm"]
+
+
+class CrawlingConfig(_Model):
+    seeds: list[str] = []
+    sitemaps: list[str] = []
+    max_depth: int = Field(2, ge=0)
+    max_pages: int = Field(200, ge=1)
+    allowed_domains: list[str] = []
+    include_patterns: list[str] = []
+    exclude_patterns: list[str] = []
+    concurrency: int = Field(5, ge=1)
+    delay_s: float = Field(0.5, ge=0)
+    timeout_s: float = Field(20, gt=0)
+    retries: int = Field(2, ge=0)
+    user_agent: str = "ragpipe-crawler/0.1"
+    respect_robots: bool = True
+
+
+class RecursiveParams(_Model):
+    chunk_size: int = Field(800, ge=1)
+    chunk_overlap: int = Field(100, ge=0)
+    separators: list[str] | Literal["markdown"] | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> "RecursiveParams":
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return self
+
+
+class SmallToBigParams(_Model):
+    parent_chunk_size: int = Field(1024, ge=1)
+    parent_overlap: int = Field(0, ge=0)
+    child_chunk_size: int = Field(256, ge=1)
+    child_overlap: int = Field(32, ge=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> "SmallToBigParams":
+        if self.child_chunk_size >= self.parent_chunk_size:
+            raise ValueError("child_chunk_size must be smaller than parent_chunk_size")
+        if self.parent_overlap >= self.parent_chunk_size:
+            raise ValueError("parent_overlap must be smaller than parent_chunk_size")
+        if self.child_overlap >= self.child_chunk_size:
+            raise ValueError("child_overlap must be smaller than child_chunk_size")
+        return self
+
+
+PARAMS_BY_STRATEGY: dict[str, type[_Model]] = {
+    "recursive": RecursiveParams,
+    "small_to_big": SmallToBigParams,
+}
+
+
+class ChunkingConfig(_Model):
+    strategy: Literal["recursive", "small_to_big"] = "recursive"
+    length_fn: Literal["chars", "tokens"] = "chars"
+    tokenizer: str = "Qwen/Qwen3-Embedding-0.6B"
+    params: RecursiveParams | SmallToBigParams = Field(default_factory=RecursiveParams)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _params_for_strategy(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        model = PARAMS_BY_STRATEGY.get(data.get("strategy", "recursive"))
+        if model is None:
+            return data  # let the strategy Literal report the error
+        params = data.get("params")
+        if isinstance(params, BaseModel):
+            return data
+        return {**data, "params": model.model_validate(params or {})}
+
+
+class Config(_Model):
+    ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
+    crawling: CrawlingConfig = Field(default_factory=CrawlingConfig)
+    chunking: ChunkingConfig = Field(default_factory=ChunkingConfig)
+    output_dir: Path = Path("data")
+
+
+def apply_overrides(data: dict, overrides: Sequence[str]) -> dict:
+    """Apply ``a.b.c=value`` overrides; values are parsed as YAML."""
+    for item in overrides:
+        key, sep, raw = item.partition("=")
+        if not sep or not key:
+            raise ValueError(f"override must look like key.path=value, got {item!r}")
+        *parents, leaf = key.split(".")
+        node = data
+        for part in parents:
+            child = node.get(part)
+            if not isinstance(child, dict):
+                child = {}
+                node[part] = child
+            node = child
+        node[leaf] = yaml.safe_load(raw)
+    return data
+
+
+def load_config(path: Path, overrides: Sequence[str] = (), strategy: str | None = None) -> Config:
+    data = yaml.safe_load(Path(path).read_text()) or {}
+    if strategy is not None:
+        chunking = data.setdefault("chunking", {})
+        if chunking.get("strategy", "recursive") != strategy:
+            chunking["strategy"] = strategy
+            chunking.pop("params", None)
+    data = apply_overrides(data, overrides)
+    return Config.model_validate(data)
