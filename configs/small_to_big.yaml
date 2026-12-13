@@ -1,0 +1,25 @@
+# Level 2: small-to-big. Children (256 tokens) are searched; parents (1024 tokens) go to the LLM.
+# Token counts use the embedding model's tokenizer: pip install -e '.[tokens]'
+ingestion:
+  paths: [./corpus]
+
+crawling:
+  seeds: []
+  sitemaps: []
+  # Example crawl:
+  # seeds: ["https://docs.example.com/"]
+  # max_depth: 2
+  # max_pages: 200
+  # concurrency: 5
+  # delay_s: 0.5
+
+chunking:
+  strategy: small_to_big
+  length_fn: tokens
+  params:
+    parent_chunk_size: 1024
+    parent_overlap: 0
+    child_chunk_size: 256
+    child_overlap: 32
+
+output_dir: ./data

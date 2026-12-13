@@ -1,0 +1,16 @@
+# Level 1: recursive chunking, sizes in characters.
+ingestion:
+  paths: [./corpus]
+
+crawling:
+  seeds: []        # e.g. ["https://docs.example.com/"]
+  sitemaps: []
+
+chunking:
+  strategy: recursive
+  length_fn: chars
+  params:
+    chunk_size: 800
+    chunk_overlap: 100
+
+output_dir: ./data
