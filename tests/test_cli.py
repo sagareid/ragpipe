@@ -35,3 +35,20 @@ def test_cli_bad_strategy(tmp_path, corpus):
 def test_chunk_without_documents(tmp_path, corpus):
     r = runner.invoke(app, ["chunk", "-c", str(cfg_file(tmp_path, corpus))])
     assert r.exit_code == 2 and "ragpipe ingest" in r.output and "Traceback" not in r.output
+
+
+def test_yaml_syntax_error(tmp_path):
+    p = tmp_path / "bad.yaml"
+    p.write_text("chunking: {strategy: [unclosed\n")
+    r = runner.invoke(app, ["run", "-c", str(p)])
+    assert r.exit_code == 2 and "Traceback" not in r.output
+
+
+def test_resume_unknown_run_id(tmp_path, corpus):
+    r = runner.invoke(app, ["run", "-c", str(cfg_file(tmp_path, corpus)), "--resume", "nope"])
+    assert r.exit_code == 2 and "no run" in r.output
+
+
+def test_failed_source_exits_nonzero(tmp_path):
+    r = runner.invoke(app, ["run", "-c", str(cfg_file(tmp_path, tmp_path / "unmounted"))])
+    assert r.exit_code == 1, r.output

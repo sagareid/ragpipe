@@ -57,3 +57,20 @@ def test_overlap_must_be_smaller(tmp_path):
 def test_unknown_key_rejected(tmp_path):
     with pytest.raises(ValidationError, match="chunk_szie"):
         load_config(write(tmp_path, "chunking: {params: {chunk_szie: 100}}"))
+
+
+def test_invalid_regex_rejected(tmp_path):
+    with pytest.raises(ValidationError, match="exclude_patterns"):
+        load_config(write(tmp_path, "crawling: {exclude_patterns: ['(unclosed']}"))
+
+
+def test_seed_must_be_absolute_url(tmp_path):
+    with pytest.raises(ValidationError, match="seeds"):
+        load_config(write(tmp_path, "crawling: {seeds: ['docs.example.com']}"))
+
+
+def test_tokens_requires_transformers(tmp_path, monkeypatch):
+    import ragpipe.config as config_module
+    monkeypatch.setattr(config_module, "find_spec", lambda name: None)
+    with pytest.raises(ValidationError, match=r"pip install -e '\.\[tokens\]'"):
+        load_config(write(tmp_path, "chunking: {length_fn: tokens}"))

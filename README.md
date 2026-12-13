@@ -39,7 +39,8 @@ Options:
 | `parents.jsonl` | small_to_big parents, linked by `parent_id` |
 | `checkpoints.sqlite` | LangGraph run checkpoints |
 
-Exit codes: `0` ok (file/crawl problems are printed as warnings), `1` chunk validation failed,
+Exit codes: `0` ok (problems with single files or pages are printed as warnings), `1` chunk
+validation failed or a whole source produced nothing (its previous output is kept),
 `2` bad config or nothing to chunk yet.
 
 ## Chunking strategies

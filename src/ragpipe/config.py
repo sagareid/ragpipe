@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Literal, Sequence
+from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class _Model(BaseModel):
@@ -32,6 +35,25 @@ class CrawlingConfig(_Model):
     retries: int = Field(2, ge=0)
     user_agent: str = "ragpipe-crawler/0.1"
     respect_robots: bool = True
+
+    @field_validator("seeds", "sitemaps")
+    @classmethod
+    def _absolute_urls(cls, urls: list[str]) -> list[str]:
+        for url in urls:
+            parts = urlsplit(url)
+            if parts.scheme not in ("http", "https") or not parts.netloc:
+                raise ValueError(f"{url!r} must be an absolute http(s) URL")
+        return urls
+
+    @field_validator("include_patterns", "exclude_patterns")
+    @classmethod
+    def _valid_regexes(cls, patterns: list[str]) -> list[str]:
+        for pattern in patterns:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"invalid regular expression {pattern!r}: {exc}") from exc
+        return patterns
 
 
 class RecursiveParams(_Model):
@@ -87,6 +109,12 @@ class ChunkingConfig(_Model):
         if isinstance(params, BaseModel):
             return data
         return {**data, "params": model.model_validate(params or {})}
+
+    @model_validator(mode="after")
+    def _tokenizer_available(self) -> "ChunkingConfig":
+        if self.length_fn == "tokens" and find_spec("transformers") is None:
+            raise ValueError("length_fn 'tokens' needs transformers: pip install -e '.[tokens]'")
+        return self
 
 
 class Config(_Model):

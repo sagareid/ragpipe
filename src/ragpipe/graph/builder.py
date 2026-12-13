@@ -48,6 +48,8 @@ def run_pipeline(config: Config, stages: Sequence[str], run_id: str | None = Non
     with SqliteSaver.from_conn_string(str(out / "checkpoints.sqlite")) as saver:
         graph = build_ingestion_graph(saver)
         run_cfg = {"configurable": {"thread_id": run_id}}
+        if resume and not graph.get_state(run_cfg).values:
+            raise ValueError(f"no run with id {run_id!r} in {out / 'checkpoints.sqlite'}")
         initial = None if resume else {
             "config": config.model_dump(mode="json"), "stages": list(stages),
             "counts": {}, "errors": []}

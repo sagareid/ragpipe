@@ -69,3 +69,41 @@ def test_resume_after_failure(tmp_path, corpus, monkeypatch):
     monkeypatch.setitem(strategies.CHUNKERS, "recursive", real)
     out = run_pipeline(cfg, ["ingest", "chunk"], run_id="r1", resume=True)
     assert out["counts"]["chunks"] > 0 and calls["ingest"] == 1
+
+
+def test_failed_ingest_keeps_previous_files(tmp_path, corpus):
+    run_pipeline(make_cfg(tmp_path, corpus), ["ingest"])
+    out = run_pipeline(make_cfg(tmp_path, tmp_path / "unmounted"), ["ingest", "chunk"])
+    assert any(e["stage"] == "ingest_failed" for e in out["errors"])
+    types = {d.metadata["source_type"] for d in read_jsonl(tmp_path / "data" / "documents.jsonl")}
+    assert "md" in types and out["counts"]["chunks"] > 0
+
+
+def test_failed_crawl_keeps_previous_web(tmp_path, monkeypatch):
+    results = iter([
+        CrawlResult([Document(page_content="Web text. " * 20, metadata={
+            "source": "https://e.com/", "source_type": "web", "doc_id": "w1", "content_hash": "h1", "title": "Home"})], []),
+        CrawlResult([], ["https://e.com/: ConnectError"]),
+    ])
+
+    class Fake:
+        def __init__(self, cfg): pass
+        async def acrawl(self): return next(results)
+    monkeypatch.setattr(nodes, "WebCrawlerLoader", Fake)
+    cfg = make_cfg(tmp_path, seeds=["https://e.com/"])
+    run_pipeline(cfg, ["crawl"])
+    out = run_pipeline(cfg, ["crawl"])
+    assert any(e["stage"] == "crawl_failed" for e in out["errors"])
+    assert [d.metadata["source"] for d in read_jsonl(tmp_path / "data" / "documents.jsonl")] == ["https://e.com/"]
+
+
+def test_dropped_source_is_removed(tmp_path, corpus, fake_crawler):
+    run_pipeline(make_cfg(tmp_path, corpus, seeds=["https://e.com/"]), ["ingest", "crawl"])
+    run_pipeline(make_cfg(tmp_path, corpus), ["ingest", "crawl"])
+    types = {d.metadata["source_type"] for d in read_jsonl(tmp_path / "data" / "documents.jsonl")}
+    assert "web" not in types and "md" in types
+
+
+def test_resume_unknown_run(tmp_path, corpus):
+    with pytest.raises(ValueError, match="no run"):
+        run_pipeline(make_cfg(tmp_path, corpus), ["ingest"], run_id="nope", resume=True)

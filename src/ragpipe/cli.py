@@ -6,12 +6,16 @@ from pathlib import Path
 from typing import Optional
 
 import typer
+import yaml
 from pydantic import ValidationError
 
 from ragpipe.config import load_config
 from ragpipe.graph.builder import run_pipeline
 
 app = typer.Typer(help="RAG pipeline: ingest files, crawl the web, chunk documents.", no_args_is_help=True)
+
+# Errors from these stages fail the command (exit 1); the rest are warnings.
+FAILING_STAGES = {"validate", "ingest_failed", "crawl_failed"}
 
 ConfigOpt = typer.Option(..., "--config", "-c", help="Path to the YAML config.")
 SetOpt = typer.Option(None, "--set", help="Override a config value, e.g. chunking.params.chunk_size=500 (repeatable).")
@@ -25,6 +29,9 @@ def _execute(config: Path, overrides: list[str] | None, stages: list[str],
         state = run_pipeline(cfg, stages, run_id=resume, resume=resume is not None)
     except ValidationError as exc:
         typer.echo(f"Invalid config:\n{exc}")
+        raise typer.Exit(2)
+    except yaml.YAMLError as exc:
+        typer.echo(f"Config is not valid YAML:\n{exc}")
         raise typer.Exit(2)
     except (FileNotFoundError, ValueError) as exc:
         typer.echo(f"Error: {exc}")
@@ -43,7 +50,7 @@ def _execute(config: Path, overrides: list[str] | None, stages: list[str],
         for e in errors:
             if e["stage"] == stage:
                 typer.echo(f"  - {e['message']}")
-    if any(e["stage"] == "validate" for e in errors):
+    if any(e["stage"] in FAILING_STAGES for e in errors):
         raise typer.Exit(1)
 
 

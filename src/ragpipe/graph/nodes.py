@@ -71,25 +71,42 @@ def ingest_files_node(state: PipelineState) -> dict:
     cfg = _cfg(state)
     result = ingest_files(cfg.ingestion)
     path = _out(cfg) / FILES_DOCS
+    errors = [_err("ingest", e) for e in result.errors]
+    if not result.documents and result.errors:
+        # e.g. an unmounted folder: keep the last good output instead of wiping it
+        errors.append(_err("ingest_failed", f"no documents could be read; kept the previous {FILES_DOCS}"))
+        return {"counts": {"files_documents": 0}, "errors": errors}
     write_jsonl(path, result.documents)
     return {"files_docs_path": str(path),
-            "counts": {"files_documents": len(result.documents)},
-            "errors": [_err("ingest", e) for e in result.errors]}
+            "counts": {"files_documents": len(result.documents)}, "errors": errors}
 
 
 def crawl_web_node(state: PipelineState) -> dict:
     cfg = _cfg(state)
     result = asyncio.run(WebCrawlerLoader(cfg.crawling).acrawl())
     path = _out(cfg) / WEB_DOCS
+    errors = [_err("crawl", e) for e in result.errors]
+    if not result.documents and result.errors:
+        # e.g. network down: keep the last good crawl instead of wiping it
+        errors.append(_err("crawl_failed", f"no pages could be fetched; kept the previous {WEB_DOCS}"))
+        return {"counts": {"web_documents": 0}, "errors": errors}
     write_jsonl(path, result.documents)
     return {"web_docs_path": str(path),
-            "counts": {"web_documents": len(result.documents)},
-            "errors": [_err("crawl", e) for e in result.errors]}
+            "counts": {"web_documents": len(result.documents)}, "errors": errors}
 
 
 def merge_dedupe(state: PipelineState) -> dict:
-    """Combine the latest files and web outputs (this run or earlier ones) into documents.jsonl."""
-    out = _out(_cfg(state))
+    """Combine the latest files and web outputs (this run or earlier ones) into documents.jsonl.
+
+    Output of a source that is no longer configured is deleted, so dropping a source
+    drops its documents.
+    """
+    cfg = _cfg(state)
+    out = _out(cfg)
+    if not _has_files(cfg):
+        (out / FILES_DOCS).unlink(missing_ok=True)
+    if not _has_web(cfg):
+        (out / WEB_DOCS).unlink(missing_ok=True)
     seen, merged = set(), []
     for name in (FILES_DOCS, WEB_DOCS):
         path = out / name

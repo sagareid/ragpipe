@@ -79,3 +79,16 @@ async def test_sitemap_only(site):
 def test_lazy_load_is_langchain_loader(site):
     docs = WebCrawlerLoader(cfg(max_depth=0)).load()
     assert [d.metadata["source_type"] for d in docs] == ["web"]
+
+
+class _ExplodingBody(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        raise AssertionError("non-HTML body was downloaded")
+        yield b""
+
+
+async def test_non_html_body_not_downloaded(site):
+    site["pdf"].mock(return_value=httpx.Response(
+        200, headers={"Content-Type": "application/pdf"}, stream=_ExplodingBody()))
+    r = await WebCrawlerLoader(cfg()).acrawl()
+    assert site["pdf"].called and not any("file.pdf" in e for e in r.errors)

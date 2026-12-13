@@ -115,6 +115,13 @@ class _Crawl:
             self.pages_started -= 1
             self.errors.append(f"{url}: {error}")
             return
+        try:
+            await self.handle(url, depth, resp)
+        finally:
+            await resp.aclose()
+
+    async def handle(self, url: str, depth: int, resp: httpx.Response) -> None:
+        """Act on a streamed response; only HTML bodies are ever downloaded."""
         if resp.is_redirect:
             self.pages_started -= 1
             location = resp.headers.get("Location")
@@ -129,6 +136,7 @@ class _Crawl:
         if content_type not in _HTML_TYPES:
             self.pages_started -= 1
             return
+        await resp.aread()
         fetched_at = datetime.now(timezone.utc).isoformat()
         doc, links = extract_page(url, resp.text, fetched_at)
         if doc is not None:
@@ -138,16 +146,18 @@ class _Crawl:
                 await self.enqueue(link, depth + 1)
 
     async def fetch(self, url: str) -> tuple[httpx.Response | None, str]:
+        """Send the request with a streamed body; the caller reads or closes it."""
         error = ""
         for attempt in range(self.cfg.retries + 1):
             await self.wait_turn(urlsplit(url).netloc)
             try:
-                resp = await self.client.get(url)
+                resp = await self.client.send(self.client.build_request("GET", url), stream=True)
             except httpx.TransportError as exc:
                 error = f"{type(exc).__name__}: {exc}"
             else:
                 if resp.status_code < 500:
                     return resp, ""
+                await resp.aclose()
                 error = f"HTTP {resp.status_code}"
             if attempt < self.cfg.retries:
                 await asyncio.sleep(self.cfg.delay_s * 2 ** attempt)
