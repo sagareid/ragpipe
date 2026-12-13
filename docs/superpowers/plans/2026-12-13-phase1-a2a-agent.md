@@ -54,11 +54,8 @@ import pytest
 from pydantic import ValidationError
 from ragpipe.agent.request import parse_request, message_text, check_paths
 
-PAYLOAD = """```yaml
-ingestion: {paths: [./corpus/x]}
-chunking: {strategy: small_to_big}
-stages: [ingest, chunk]
-```"""
+FENCE = "`" * 3
+PAYLOAD = FENCE + "yaml\ningestion: {paths: [./corpus/x]}\nchunking: {strategy: small_to_big}\nstages: [ingest, chunk]\n" + FENCE
 
 def test_parse_yaml_payload():
     req = parse_request(PAYLOAD)
