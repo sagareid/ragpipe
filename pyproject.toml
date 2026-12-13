@@ -42,4 +42,4 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = ["network: needs internet"]
 addopts = "-m 'not network'"
-filterwarnings = ["ignore:.*langchain-community. is being sunset:DeprecationWarning"]
+filterwarnings = ["ignore:.*langchain-community. is being sunset:DeprecationWarning", "ignore:SOCKS support in urllib3:urllib3.exceptions.DependencyWarning"]
