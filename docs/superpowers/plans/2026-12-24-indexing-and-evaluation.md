@@ -133,7 +133,7 @@ This comes first so that every later stage is traced from its first run.
   - `test_pipeline_run_traced`: `ragpipe run` passes the callbacks to the graph, and the trace carries the `run_id`.
 - [x] Step 4: Run the file, expect a fail. Implement. Call `load_dotenv(override=False)` in the CLI. Only the CLI turns tracing on, so agent calls stay untraced.
 - [x] Step 5: README: create a free Langfuse project, add its three variables to `.env`, and what data is sent.
-- [ ] Step 6: Run `.venv/bin/pytest -q`, expect a pass. With the user's keys, run `configs/legalbench.yaml` with an `observability` block and check that each graph node appears in Langfuse. Commit `feat: langfuse tracing`.
+- [x] Step 6: Run `.venv/bin/pytest -q`, expect a pass. With the user's keys, run `configs/legalbench.yaml` with an `observability` block and check that each graph node appears in Langfuse. Commit `feat: langfuse tracing`.
 
 ### Task 1: Config and dependencies
 
@@ -144,18 +144,18 @@ This comes first so that every later stage is traced from its first run.
 - `VectorStoreConfig`: `provider: Literal["pinecone","chroma"] = "pinecone"`, `index: str = "ragpipe"`, `namespace_from_strategy: bool = True`, `namespace: str | None = None`, `cloud = "aws"`, `region = "us-east-1"`, `allow_shrink: bool = False`
 - `Config.embedding` and `Config.vector_store`, both `None` by default
 
-- [ ] Step 1: Confirm you are on `feat/indexing-and-evaluation`.
-- [ ] Step 2: Write failing tests:
+- [x] Step 1: Confirm you are on `feat/phase-2-indexing`.
+- [x] Step 2: Write failing tests:
   - `test_phase1_config_has_no_index`: `configs/simple.yaml` loads and both fields are `None`.
   - `test_embedding_defaults`: the values in Global Constraints, and `batch_size == 16`.
   - `test_index_blocks_go_together`: only one block raises "embedding and vector_store must be set together".
   - `test_index_name_rule`: `My_Index` raises. The rule is `^[a-z0-9-]{1,45}$`.
   - `test_fixed_namespace_required`: `namespace_from_strategy: false` without `namespace` raises.
-- [ ] Step 3: Run `.venv/bin/pytest tests/test_config.py -q`. Expected: the new tests fail.
-- [ ] Step 4: Implement the models. Do not check for installed packages here: phase 1 commands must still load these configs.
-- [ ] Step 5: Add dependencies. Extra `index`: `langchain-huggingface`, `sentence-transformers>=3`, `langchain-pinecone`, `langchain-classic`, `greenlet`. Extra `chroma`: `langchain-chroma`.
-- [ ] Step 6: Run `.venv/bin/pip install -e '.[dev,tokens,index]'` in the background (torch is large). Then `.venv/bin/python -c "from langchain_classic.indexes import SQLRecordManager"` must print nothing.
-- [ ] Step 7: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: embedding and vector store config`.
+- [x] Step 3: Run `.venv/bin/pytest tests/test_config.py -q`. Expected: the new tests fail.
+- [x] Step 4: Implement the models. Do not check for installed packages here: phase 1 commands must still load these configs.
+- [x] Step 5: Add dependencies. Extra `index`: `langchain-huggingface`, `sentence-transformers>=3`, `langchain-pinecone`, `langchain-classic`, `greenlet`. Extra `chroma`: `langchain-chroma`.
+- [x] Step 6: Run `.venv/bin/pip install -e '.[dev,tokens,index]'` in the background (torch is large). Then `.venv/bin/python -c "from langchain_classic.indexes import SQLRecordManager"` must print nothing.
+- [x] Step 7: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: embedding and vector store config`.
 
 ### Task 2: Embedder and chunk preparation
 

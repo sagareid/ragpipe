@@ -123,12 +123,51 @@ class ObservabilityConfig(_Model):
     capture_content: bool = True
 
 
+class EmbeddingConfig(_Model):
+    provider: Literal["huggingface"]
+    model: str
+    device: Literal["auto", "cuda", "cpu"] = "auto"
+    batch_size: int = 16
+    max_seq_length: int = 512
+
+
+class VectorStoreConfig(_Model):
+    provider: Literal["pinecone", "chroma"] = "pinecone"
+    index: str = "ragpipe"
+    namespace_from_strategy: bool = True
+    namespace: str | None = None
+    cloud: str = "aws"
+    region: str = "us-east-1"
+    allow_shrink: bool = False
+
+    @field_validator("index")
+    @classmethod
+    def _valid_index_name(cls, name: str) -> str:
+        if not re.fullmatch(r"[a-z0-9-]{1,45}", name):
+            raise ValueError(f"index name {name!r} must be 1 to 45 lowercase letters, digits or hyphens")
+        return name
+
+    @model_validator(mode="after")
+    def _fixed_namespace(self) -> "VectorStoreConfig":
+        if not self.namespace_from_strategy and not self.namespace:
+            raise ValueError("namespace is required when namespace_from_strategy is false")
+        return self
+
+
 class Config(_Model):
     ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
     crawling: CrawlingConfig = Field(default_factory=CrawlingConfig)
     chunking: ChunkingConfig = Field(default_factory=ChunkingConfig)
     output_dir: Path = Path("data")
     observability: ObservabilityConfig | None = None
+    embedding: EmbeddingConfig | None = None
+    vector_store: VectorStoreConfig | None = None
+
+    @model_validator(mode="after")
+    def _index_blocks(self) -> "Config":
+        if (self.embedding is None) != (self.vector_store is None):
+            raise ValueError("embedding and vector_store must be set together")
+        return self
 
 
 def apply_overrides(data: dict, overrides: Sequence[str]) -> dict:
