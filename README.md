@@ -1,9 +1,34 @@
 # ragpipe
 
-RAG pipeline: ingest local files and crawled web pages, chunk them with a strategy you
-choose, and keep a vector index in sync with the chunks. LangChain does the work inside each stage; LangGraph runs the stages
-(files and web in parallel, then the chosen chunker, then validation) and checkpoints each
-run so a failed run can be resumed.
+A RAG pipeline that keeps a vector index in step with local files and web pages, answers
+questions from it with Gemini and cited passages, and measures how good the search and the
+answers are.
+
+```mermaid
+flowchart LR
+    subgraph update["Update (ragpipe run, or the demo page's button)"]
+        files[Local files] --> merge[merge and de-duplicate]
+        web[Web pages] --> merge
+        merge --> chunk[chunk] --> validate[validate] --> approve[approve large deletions]
+        approve --> embed[embed changed chunks locally]
+    end
+    embed --> index[(Pinecone or Chroma)]
+    subgraph query["Question (ragpipe ask, or the demo page)"]
+        question[Question] --> search[dense or hybrid search] --> rerank[rerank, optional] --> generate[Gemini answer with citations]
+    end
+    index --> search
+    search --> evaluate[ragpipe eval]
+    generate --> evaluate
+    generate -.-> langfuse[Langfuse traces]
+    evaluate --> reports[(reports in output_dir/eval)]
+```
+
+LangChain does the work inside each stage; LangGraph runs the stages (files and web in
+parallel, then the chosen chunker, then validation) and checkpoints each run so a failed run
+can be resumed.
+
+**Results, screenshots and the video** will be added here after the first full run. Every
+number will come from a saved report.
 
 ## Setup
 
@@ -360,7 +385,7 @@ without it.
 
 ## Tracing with Langfuse (optional)
 
-Command-line runs can be traced in [Langfuse](https://langfuse.com), one step per graph node.
+Command-line runs, and questions asked on the demo page, can be traced in [Langfuse](https://langfuse.com), one step per graph node.
 
 1. Create a free project at <https://cloud.langfuse.com>.
 2. Add its three variables to `.env` (gitignored) in the folder you run `ragpipe` from, or
@@ -421,8 +446,67 @@ its process is gone. A run that stops before it takes the output folder, for exa
 bad config, a missing key or a busy folder (exit code 3), leaves the file as it was. Other
 commands and the agent never write it.
 
-`ragpipe.runs.start_update(config)` starts a run in the background for the demo page. Its
-output goes to `data/logs/run-<UTC time>.log` under the folder you start it from.
+The demo page's Update tab (see Demo page) starts the same run in the background. Its output
+goes to `data/logs/run-<UTC time>.log` under the folder you start the page from.
+
+## Demo page
+
+A local page with four tabs: **Ask** (a cited answer; each citation opens the exact passage
+and its source), **Compare** (one question under dense, dense+rerank, hybrid and
+hybrid+rerank; no Gemini), **Results** (the measured scores) and **Update** (update the index
+with one click).
+
+Install and open it:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[tokens,index,rag,observability,demo]'
+.venv/bin/ragpipe run -c configs/legalbench.yaml      # once, to build the index
+.venv/bin/ragpipe demo -c configs/legalbench.yaml --update-config configs/wikipedia.yaml \
+    --set llm.model=<a-gemini-model-name>
+```
+
+Then open <http://127.0.0.1:8501>. Keys go in `.env` as for the other commands. Stop the page
+with Ctrl+C.
+
+- It serves on `127.0.0.1` only, with Streamlit's usage statistics off. `--port N` picks
+  another port.
+- `-c` is the config that answers questions. `--set`, `--strategy`, `--search` and
+  `--rerank` / `--no-rerank` work as for `ask`.
+- `--update-config PATH` (repeatable) names the configs the Update tab can run; without it,
+  the `-c` one. An update runs the file as it is: `--set` and `--strategy` do not apply to it.
+- Anything missing (a key, the `llm` block, a package, the index, a report) is a message on
+  the page with what to do.
+- `configs/legalbench.yaml` searches only `txt` sources (`retrieval.filter`), so the
+  Wikipedia pages that `configs/wikipedia.yaml` adds do not appear in its answers. Add
+  `--set 'retrieval.filter={}'` to search them too.
+
+**Ask** sends one Gemini request each time you press the button, and never otherwise. It
+counts towards the daily cap and is traced as `ask` is.
+
+**Example answers.** This asks about 5 questions from the evaluation benchmarks for real, one
+Gemini request each, and saves them in `docs/demo/saved_answers.json`; the page then shows
+them without calling Gemini. The file holds questions, passages (with local files named
+without their folders) and answers. It is replaced only if every question was answered.
+
+```bash
+.venv/bin/ragpipe demo -c configs/legalbench.yaml --set llm.model=<a-gemini-model-name> \
+    --save-examples
+```
+
+If your retrieval reports of dense search and of another setup show a question that only the
+other one finds, it is the first example. Without an `evaluation` block, give the questions
+with `--question` (repeatable).
+
+**Results** reads the `eval/` folder of each config's output folder and of the folders beside
+it, so `data/legalbench` also finds `data/legalbench_recursive`. It shows the newest report of
+each setup (chunking, search mode, reranker, `k`, filter and models) and marks those that
+cover other questions as not comparable.
+
+**Update** runs `ragpipe run` in the background. It goes on if you close the browser or stop
+the page, and the page finds it again. If it would delete more than half of the chunks, it
+is refused and the page shows both counts; your approval covers that exact count only. The
+log is in `data/logs/`.
 
 ## Chunking strategies
 

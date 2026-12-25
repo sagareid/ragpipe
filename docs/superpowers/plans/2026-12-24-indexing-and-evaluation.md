@@ -532,7 +532,7 @@ A local Streamlit page with four tabs, plus a recorded video for the README:
 - Produces `render_update_tab(configs: list[Path]) -> None`.
 - `ragpipe demo -c CONFIG` gains a repeatable `--update-config PATH`. It defaults to `CONFIG`. For your setup: `ragpipe demo -c configs/legalbench.yaml --update-config configs/wikipedia.yaml`.
 
-- [ ] Step 1: Write failing tests, using Streamlit's `AppTest` for the page:
+- [x] Step 1: Write failing tests, using Streamlit's `AppTest` for the page:
   - `test_example_uses_saved_answer`: clicking an example makes no Gemini call.
   - `test_live_question_respects_cap`: at the cap, the page shows a message, not a traceback.
   - `test_missing_keys`: saved examples and results still work, and live questions are disabled with a reason.
@@ -540,10 +540,10 @@ A local Streamlit page with four tabs, plus a recorded video for the README:
   - `test_showcase`: only questions with `hit` 0 in dense and 1 in the other report.
   - `test_no_reports_yet`: the Results tab names the command to run.
   - `test_passage_shown_as_plain_text`: HTML or Markdown in a crawled page is not rendered.
-- [ ] Step 2: Run the file, expect a fail. Implement. Load the models once per session with Streamlit's resource cache.
+- [x] Step 2: Run the file, expect a fail. Implement. Load the models once per session with Streamlit's resource cache.
 - [ ] Step 3: Save answers for about 5 example questions. Pick one from `showcase` if there is one. If hybrid search never wins, say so and show the real result instead.
 - [ ] Step 4: Run `.venv/bin/pytest -q`, expect a pass. Open the page and try each tab.
-- [ ] Step 5: Write failing tests in `tests/test_demo_update.py` with `AppTest` and a stubbed `start_update`:
+- [x] Step 5: Write failing tests in `tests/test_demo_update.py` with `AppTest` and a stubbed `start_update`:
   - `test_button_starts_one_update`, and `test_button_disabled_while_running`
   - `test_page_finds_running_update`: a new session reads the status file.
   - `test_busy_message`: exit code 2 or 3 shows the end of the log, not a traceback.
@@ -552,10 +552,14 @@ A local Streamlit page with four tabs, plus a recorded video for the README:
   - `test_update_disabled_without_pinecone_key`: gives the reason.
   - `test_stale_index_warning`: shown at 5 days, not at 4.
   - `test_search_reloads_after_update`
-- [ ] Step 6: Run the file, expect a fail. Implement the Update tab. Refresh the status every 2 seconds with a Streamlit fragment. Include each config's `finished_at` in the cache key for the store and the BM25 index, but not for the models.
+- [x] Step 6: Run the file, expect a fail. Implement the Update tab. Refresh the status every 2 seconds with a Streamlit fragment. Include each config's `finished_at` in the cache key for the store and the BM25 index, but not for the models.
 - [ ] Step 7: Run `.venv/bin/pytest -q`, expect a pass. Click the button on the real page, close the browser mid-run, and reopen it. Commit `feat: demo page with index updates`.
-- [ ] Step 8: Write `docs/demo/script.md`, a 2-minute outline: the problem, an index update, a cited answer, the search comparison, the Langfuse trace, the results. The user records the video.
+- [x] Step 8: Write `docs/demo/script.md`, a 2-minute outline: the problem, an index update, a cited answer, the search comparison, the Langfuse trace, the results. The user records the video.
 - [ ] Step 9: Put these at the top of the README: one sentence on what the project does, the architecture diagram, the results table, screenshots and the video link. Every number comes from a saved report. Check that no screenshot shows a key or an email address.
-- [ ] Step 10: Commit `docs: project overview and demo script`.
+- [x] Step 10: Commit `docs: project overview and demo script`.
+
+Steps 3, 4, 7 and 9 need the user's keys, data or results. The page was opened, every tab
+tried and an update followed through a closed browser in a cloud session, but only on a
+made-up corpus with Chroma, a stand-in embedder and reranker and a stand-in Gemini server.
 
 A public link is not part of this task. It would need spending limits and a host with enough memory for the embedding model, so decide that after the video.
