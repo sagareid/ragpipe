@@ -445,12 +445,27 @@ def test_cap_reached_halfway_keeps_the_finished_items(bench, command):
     assert all(record["error"] for record in report["questions"] if record["verdict"] is None)
 
 
-def test_outage_stops_the_run(bench, command):
+def test_outage_stops_the_run(bench, command, monkeypatch):
     seen = []
+    lock, counted = threading.Lock(), threading.Event()
+    report_progress = cli._answered
+
+    def progress(done, total):
+        counted.set()
+        report_progress(done, total)
+
+    monkeypatch.setattr(cli, "_answered", progress)
 
     def down(question):
-        seen.append(question)
-        return answer_message() if len(seen) == 1 else Status(503)
+        with lock:
+            seen.append(question)
+            first = len(seen) == 1
+        if first:
+            return answer_message()
+        # Two questions run at once. A failure counted before this success would be reset by
+        # it, and a sixth question rightly tried: fail only once the success is counted.
+        counted.wait(10)
+        return Status(503)
 
     command.llm = gemini(on_answer=down)
     result = command.invoke()

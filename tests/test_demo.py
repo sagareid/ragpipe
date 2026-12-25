@@ -491,6 +491,24 @@ def test_reports_from_all_output_folders(here, monkeypatch):
     assert "legalbench_recursive" in shown(at)
 
 
+def test_results_tab_with_judge_review_files(here, monkeypatch):
+    """A report records its observability settings, and ``eval review`` keeps a
+    ``.reviews.jsonl`` file beside it."""
+    path = write_report(here / "data", "answers")
+    saved = {**json.loads(path.read_text(encoding="utf-8")),
+             "observability": {"provider": "langfuse", "environment": "test",
+                               "capture_content": True}}
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    path.with_suffix(".reviews.jsonl").write_text(json.dumps({
+        "item_id": "q0", "faithful": True, "correctness": 2, "note": "", "report": "f",
+        "reviewed_at": "2026-12-22T00:00:00+00:00"}) + "\n", encoding="utf-8")
+    [found] = data.load_reports(path.parent)
+    assert found["path"] == str(path) and found["observability"] == saved["observability"]
+    at = page(monkeypatch, config_file(here))
+    assert len(at.dataframe) == 1 and len(at.dataframe[0].value) == 1
+    assert not at.exception and not at.error
+
+
 def test_showcase():
     dense = report("retrieval", hits=(0.0, 1.0, 0.0, 0.0, 0.5))
     other = report("retrieval", mode="hybrid", hits=(1.0, 1.0, 0.0, 1.0, 1.0))
