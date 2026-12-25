@@ -127,8 +127,8 @@ class EmbeddingConfig(_Model):
     provider: Literal["huggingface"]
     model: str
     device: Literal["auto", "cuda", "cpu"] = "auto"
-    batch_size: int = 16
-    max_seq_length: int = 512
+    batch_size: int = Field(16, ge=1)
+    max_seq_length: int = Field(512, ge=1)
 
 
 class VectorStoreConfig(_Model):

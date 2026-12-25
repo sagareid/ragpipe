@@ -149,3 +149,10 @@ def test_loading_index_config_imports_no_index_packages(tmp_path):
     )
     path = write(tmp_path, INDEX_BLOCKS)
     subprocess.run([sys.executable, "-c", script, str(path)], check=True)
+
+
+@pytest.mark.parametrize("key", ["batch_size", "max_seq_length"])
+@pytest.mark.parametrize("value", [0, -1])
+def test_embedding_sizes_must_be_positive(tmp_path, key, value):
+    with pytest.raises(ValidationError, match=rf"embedding\.{key}"):
+        load_config(write(tmp_path, INDEX_BLOCKS), overrides=[f"embedding.{key}={value}"])
