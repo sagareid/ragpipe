@@ -419,3 +419,137 @@ def eval_answers(
         typer.echo(f"Below threshold {problem}")
     if failed or problems:
         raise typer.Exit(1)
+
+
+FEW_REVIEWS = 30
+AGREEMENT_WANTED = 0.8
+
+
+def _show_item(number: int, total: int, item: dict) -> None:
+    """One answer to review: nothing of the judge's verdict, and no score."""
+    def block(heading: str, text: str) -> None:
+        typer.echo(f"\n{heading}")
+        for line in _printable_lines(text):
+            typer.echo(f"  {line}")
+
+    typer.echo(f"\n=== review {number} of {total} ===")
+    block("Question:", item["question"])
+    block("Answer:", item["answer"] or "")
+    typer.echo("\nPassages the answer was written from, the cited ones first:")
+    for passage in sorted(item["passages"], key=lambda p: not p["cited"]):
+        mark = " (cited)" if passage["cited"] else ""
+        block(f"[{passage['n']}]{mark} {_printable(passage['title'])}  "
+              f"{_printable(passage['source'])}", passage["text"])
+    for labelled in item["labelled"]:
+        block(f"Labelled text, from {_printable(labelled['source'])}:", labelled["text"])
+    block("Question again:", item["question"])
+
+
+def _choose(question: str, choices: dict):
+    while True:
+        try:
+            typed = typer.prompt(question, default="", show_default=False).strip().lower()
+        except UnicodeDecodeError:
+            typed = ""
+        if typed in choices:
+            return choices[typed]
+        typer.echo(f"Please type one of: {', '.join(choices)}")
+
+
+def _note() -> str:
+    while True:
+        try:
+            return _printable(typer.prompt("Note (optional)", default="", show_default=False))
+        except UnicodeDecodeError:
+            typer.echo("That could not be read; please type it again.")
+
+
+def _send_reviews(report: dict, rows: list[dict]) -> None:
+    """Send every saved review that has a trace; a failure is one warning and loses nothing."""
+    import logging
+
+    from ragpipe.evaluation.review import observability_settings, scores_of, send_scores
+
+    settings = observability_settings(report)
+    if settings is None or not scores_of(report, rows, capture=False, environment=""):
+        return
+    later = "Scores were not sent to Langfuse. They are saved, and the next run sends them."
+    try:
+        with tracing(Config(observability=settings), "ragpipe eval review",
+                     ["cli", "review"]) as tracer:
+            if tracer.client is None:  # already warned why
+                typer.echo(later)
+                return
+            try:
+                sent = send_scores(tracer.client, report, rows, capture=settings.capture_content,
+                                   environment=settings.environment)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("cannot send scores to Langfuse (%s)",
+                                                    type(exc).__name__)
+                typer.echo(later)
+            else:
+                typer.echo(f"Langfuse: sent {sent} scores.")
+    except KeyboardInterrupt:
+        typer.echo(later)
+
+
+def _show_agreement(result: dict) -> None:
+    n = result["n"]
+    if not n:
+        typer.echo("Judge agreement: n = 0, nothing to compare yet.")
+        return
+    typer.echo(f"Judge agreement: faithful {result['faithful']:.0%} (n = {n}), "
+               f"correctness {result['correctness']:.0%} (n = {n})")
+    if n < FEW_REVIEWS:
+        typer.echo(f"With n = {n} this is only a rough signal; review more before an important "
+                   "decision.")
+    low = [name for name in ("faithful", "correctness") if result[name] < AGREEMENT_WANTED]
+    if low:
+        typer.echo(f"Agreement on {' and '.join(low)} is below 80%: revise the judge prompt and "
+                   "evaluate again before trusting its scores.")
+
+
+@eval_app.command("review")
+def eval_review(
+        report: Path = typer.Argument(..., help="An answers-*.json report."),
+        n: int = typer.Option(
+            10, "-n", min=1,
+            help="Size of the sample to review, counting the answers already reviewed.")) -> None:
+    """Score answers yourself and see how often the judge agrees. Asks you questions."""
+    _load_env()
+    with _reported_errors():
+        from ragpipe.evaluation import review
+
+        data = review.load_report(report)
+        if not _is_terminal():
+            raise ValueError("eval review asks you questions, so it needs a terminal")
+        with review.ReviewFile(report, data) as saved:
+            chosen = review.sample(data, n)
+            pending = [item for item in chosen if item["id"] not in saved.rows]
+            stopped = False
+            try:
+                typer.echo(f"{len(review.reviewable(data))} answers have a verdict (refused and "
+                           f"failed ones have none). Sample: {len(chosen)}, still to review: "
+                           f"{len(pending)}. Ctrl+C stops; finished reviews are kept.")
+                for number, item in enumerate(pending, len(chosen) - len(pending) + 1):
+                    _show_item(number, len(chosen), item)
+                    faithful = _choose("Is every claim in the answer supported by the passages? "
+                                       "(y/n)", {"y": True, "yes": True, "n": False, "no": False})
+                    correctness = _choose("Correctness against the labelled text: 0 wrong, "
+                                          "1 partly, 2 fully (0/1/2)", {"0": 0, "1": 1, "2": 2})
+                    saved.add(review.HumanReview(item_id=item["id"], faithful=faithful,
+                                                 correctness=correctness, note=_note()))
+            except (typer.Abort, KeyboardInterrupt):
+                stopped = True
+            except OSError:  # the terminal is gone; saving reports its own errors
+                raise typer.Exit(1)
+
+            count = len(saved.rows)
+            typer.echo(f"\n{'Stopped. ' if stopped else ''}{count} "
+                       f"review{'' if count == 1 else 's'} saved in {saved.path}")
+            if stopped:
+                typer.echo("Run the same command to continue.")
+            _send_reviews(data, list(saved.rows.values()))
+            _show_agreement(review.agreement(data, saved.reviews))
+    if stopped:
+        raise typer.Exit(1)

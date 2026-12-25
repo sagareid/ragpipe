@@ -502,6 +502,8 @@ def evaluate_answers(cfg: Config, store: VectorStore, items: list[EvalItem], *,
         "run_name": name,
         **metadata,
         "seed": cfg.evaluation.seed,
+        # for `eval review`, which takes no config
+        "observability": cfg.observability and cfg.observability.model_dump(mode="json"),
         "benchmarks": benchmarks,
         "counts": {"selected": len(records), "scored": scored, "failed": len(records) - scored},
         "complete": scored == len(records),

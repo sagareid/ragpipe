@@ -358,6 +358,46 @@ plan shows 30 days; the local report stays. With `capture_content: false`, no da
 uploaded and the judge's reasons are not sent. If Langfuse cannot be reached, the run goes on
 without it.
 
+## Reviewing the judge
+
+`ragpipe eval review REPORT` shows you answers the judge graded, asks for your own `faithful`
+(y/n) and `correctness` (0/1/2) with an optional note, and reports how often the two of you
+agree. `REPORT` is an `answers-*.json` file from `eval answers`. It needs a terminal (else
+exit 2), no config, and makes no Gemini call.
+
+```bash
+.venv/bin/ragpipe eval review data/legalbench/eval/answers-<timestamp>.json -n 10
+```
+
+You see the question, the answer, its passages (the cited ones first) and the labelled text.
+The judge's verdict, reason and scores are never shown for an item; you see only the overall
+agreement, after your reviews are saved. Refused and failed answers have no verdict and are
+left out.
+
+**Sample.** `-n` (default 10) is the size of the sample, answers already reviewed included: the
+first n of an order fixed by the run's `evaluation.seed`, from each benchmark in turn. After 4
+of 10, running again asks the other 6; after all 10, `-n 20` asks 10 more. A review cannot be
+changed or counted twice; to start over, delete the reviews file.
+
+**Saved** beside the report, `answers-x.json` in `answers-x.reviews.jsonl`, each one before the
+next is shown, so Ctrl+C, Ctrl+D or closing the terminal loses none. A half-written last line
+is removed on the next run. Reviews belong to the exact report: if the file holds reviews of a
+report with other content, an unknown item or a damaged line, the command exits 2 and leaves
+it as it is. Keys from your environment are masked in notes.
+
+**Agreement** is the share of all saved reviews where the judge gave the same value, shown with
+`n`. Few reviews are only a rough signal. Below 80%, revise the judge prompt and evaluate again
+before trusting its scores.
+
+**Langfuse.** The command takes the `observability` settings from the report, which records
+those of its run. If the run was traced, each item with a trace id gets the scores
+`human_faithful` and `human_correctness` there when you finish or stop. It needs the
+`observability` extra and the keys, from `.env` or the environment. The note goes with them
+only if that run had `capture_content: true`; reports made before this setting was recorded
+send scores without notes, in the `development` environment. If Langfuse cannot be reached you
+get one warning and keep your reviews. Run the command again to send them: every run sends all
+saved scores, with fixed ids and times, so none is duplicated.
+
 ## Tracing with Langfuse (optional)
 
 Command-line runs can be traced in [Langfuse](https://langfuse.com), one step per graph node.

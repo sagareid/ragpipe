@@ -448,17 +448,17 @@ You score a few answers yourself, and the command reports how often the judge ag
 - `agreement(report: dict, reviews: list[HumanReview]) -> dict[str, float]` with keys `faithful`, `correctness`, `n`
 - CLI command `ragpipe eval review REPORT [-n 10]`, where `REPORT` is an `answers-*.json` file. Reviews are saved beside it as `<report>.reviews.jsonl`.
 
-- [ ] Step 1: Write failing tests:
+- [x] Step 1: Write failing tests:
   - `test_judge_verdict_hidden_until_answered`: you see the question, answer, passages and labelled text first, so the judge cannot sway you.
   - `test_saved_after_each_item`: quitting halfway keeps finished reviews, and the next run continues with unreviewed items.
   - `test_scores_sent_to_langfuse`: `human_faithful` and `human_correctness` go on the item's trace with a fixed score id, so sending twice creates no duplicate.
   - `test_review_works_without_langfuse`: reviews are still saved locally.
   - `test_agreement`: 8 of 10 matching gives 0.8, always shown with `n`.
   - `test_refusals_and_failed_items_excluded`: the judge gave them no verdict.
-- [ ] Step 2: Run the file, expect a fail. Implement. The sample is fixed by `evaluation.seed`. Check the score method's name in the installed SDK.
-- [ ] Step 3: Run `.venv/bin/pytest -q`, expect a pass.
+- [x] Step 2: Run the file, expect a fail. Implement. The sample is fixed by `evaluation.seed`. Check the score method's name in the installed SDK.
+- [x] Step 3: Run `.venv/bin/pytest -q`, expect a pass.
 - [ ] Step 4: Live check: the user reviews 10 answers. If agreement is below 80%, revise the judge prompt and evaluate again before trusting its scores. Ten answers give only a rough signal, so review more before an important decision.
-- [ ] Step 5: Commit `feat: human review of judge verdicts`.
+- [x] Step 5: Commit `feat: human review of judge verdicts`.
 
 ---
 
