@@ -1,10 +1,13 @@
 # tests/test_cli.py
+import contextlib
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,9 +21,11 @@ from typer.testing import CliRunner
 from ragpipe import cli
 from ragpipe.chunking import strategies
 from ragpipe.cli import app
+from ragpipe.config import load_config
 from ragpipe.indexing import stores
 from ragpipe.io import read_jsonl
 from ragpipe.lock import BusyError, output_lock
+from ragpipe.runs import RunStatus, read_status, write_status
 
 runner = CliRunner()
 
@@ -454,6 +459,201 @@ def test_search_traceback_hides_key(tmp_path, error, padding):
         cwd=tmp_path, env={**os.environ, "PINECONE_API_KEY": FAKE_KEY + padding})
     assert done.returncode != 0 and "[masked]" in done.stdout + done.stderr, done.stderr
     assert FAKE_KEY not in done.stdout + done.stderr
+
+
+# Run status
+
+
+def test_run_writes_status(tmp_path, corpus, isolated, monkeypatch):
+    seen = []
+    real = strategies.CHUNKERS["recursive"]
+
+    def watched(*args):
+        seen.append(read_status(tmp_path / "data"))
+        return real(*args)
+
+    monkeypatch.setitem(strategies.CHUNKERS, "recursive", watched)
+    r = runner.invoke(app, ["run", "-c", str(cfg_file(tmp_path, corpus))])
+    assert r.exit_code == 0, r.output
+    during, after = seen[0], read_status(tmp_path / "data")
+    assert during.state == "running" and during.finished_at is None and during.exit_code is None
+    assert during.pid == os.getpid() and during.run_id == run_id_of(r)
+    assert after.state == "ok" and after.exit_code == 0 and after.finished_at >= after.started_at
+    assert after.run_id == during.run_id and after.started_at == during.started_at
+    assert after.counts["documents"] > 0 and after.counts["chunks"] > 0
+    assert any("broken.pdf" in e["message"] and e["stage"] == "ingest" for e in after.errors)
+
+
+def test_validation_failure_writes_failed_status(tmp_path, corpus, isolated, monkeypatch):
+    monkeypatch.setattr("ragpipe.graph.nodes.validate_chunks", lambda *a: ["chunk too long"])
+    r = runner.invoke(app, ["run", "-c", str(cfg_file(tmp_path, corpus))])
+    found = read_status(tmp_path / "data")
+    assert r.exit_code == found.exit_code == 1 and found.state == "failed", r.output
+    assert {"stage": "validate", "message": "chunk too long"} in found.errors
+
+
+def test_crash_writes_failed_status(tmp_path, corpus, pinecone_key, monkeypatch):
+    def fail(*args):
+        raise RuntimeError("boom " + FAKE_KEY)
+
+    monkeypatch.setitem(strategies.CHUNKERS, "recursive", fail)
+    r = runner.invoke(app, ["run", "-c", str(cfg_file(tmp_path, corpus))])
+    found = read_status(tmp_path / "data")
+    assert r.exit_code == found.exit_code == 1 and found.state == "failed", r.output
+    assert found.counts["documents"] > 0  # what the run had done before it crashed
+    assert any("broken.pdf" in e["message"] for e in found.errors)
+    assert "boom [masked]" in found.errors[-1]["message"]
+    assert FAKE_KEY not in (tmp_path / "data" / "run_status.json").read_text()
+
+
+def test_exit_code_2_is_recorded(tmp_path, isolated, monkeypatch):
+    """A failure found after the lock is taken: `index` before any chunks."""
+    write_status(tmp_path / "data", RunStatus("old", 1, "t", "t", 0, {}, []))
+    monkeypatch.setattr(stores, "check_index_ready", lambda cfg: None)
+    r = runner.invoke(app, ["index", "-c", index_file(tmp_path, 3)])
+    found = read_status(tmp_path / "data")
+    assert r.exit_code == found.exit_code == 2 and found.run_id != "old", r.output
+    assert "ragpipe chunk" in found.errors[-1]["message"]
+
+
+def test_busy_does_not_overwrite_status(tmp_path, corpus, isolated):
+    running = RunStatus("other", os.getpid(), "2026-12-25T10:00:00+00:00", None, None, {}, [])
+    write_status(tmp_path / "data", running)
+    before = (tmp_path / "data" / "run_status.json").read_bytes()
+    with output_lock(tmp_path / "data"):
+        r = runner.invoke(app, ["run", "-c", str(cfg_file(tmp_path, corpus))])
+    assert r.exit_code == 3, r.output
+    assert (tmp_path / "data" / "run_status.json").read_bytes() == before
+
+
+def test_status_follows_the_output_dir_really_used(tmp_path, corpus, isolated, monkeypatch):
+    config = str(cfg_file(tmp_path, corpus))
+    other = tmp_path / "other"
+    r = runner.invoke(app, ["run", "-c", config, "--set", f"output_dir={other}"])
+    assert r.exit_code == 0 and read_status(other).run_id == run_id_of(r), r.output
+    assert read_status(tmp_path / "data") is None
+
+    # a resumed run writes to its stored output_dir, which is not the one of its checkpoint
+    stored = tmp_path / "stored"
+    cfg = load_config(Path(config), [f"output_dir={stored}"])
+    values = {"config": cfg.model_dump(mode="json"), "stages": ["ingest"]}
+    monkeypatch.setattr(cli, "stored_run", lambda *a: values)
+    monkeypatch.setattr(cli, "run_pipeline", lambda *a, **k: {"counts": {"documents": 7}})
+    r = runner.invoke(app, ["run", "-c", config, "--resume", "earlier"])
+    assert r.exit_code == 0, r.output
+    assert read_status(stored).run_id == "earlier" and read_status(stored).counts == {"documents": 7}
+    assert read_status(tmp_path / "data") is None
+
+
+@pytest.mark.parametrize("command", ["ingest", "crawl", "chunk", "search", "eval"])
+def test_other_commands_leave_status_alone(tmp_path, corpus, isolated, command):
+    config = str(cfg_file(tmp_path, corpus))
+    args = {"search": ["search", "q"], "eval": ["eval", "retrieval"]}.get(command, [command])
+    runner.invoke(app, ["ingest", "-c", config])
+    runner.invoke(app, [*args, "-c", config])
+    assert not (tmp_path / "data" / "run_status.json").exists()
+
+
+def test_status_that_cannot_be_written_does_not_fail_the_run(tmp_path, corpus, isolated):
+    (tmp_path / "data" / "run_status.json").mkdir(parents=True)
+    r = runner.invoke(app, ["run", "-c", str(cfg_file(tmp_path, corpus))])
+    assert r.exit_code == 0 and "chunks:" in r.output, r.output
+
+
+# A real process whose chunking hangs or fails, so that signals and exit codes are the real ones.
+STOPPABLE = """
+import sys, time
+from pathlib import Path
+from ragpipe.chunking import strategies
+from ragpipe.cli import app
+
+def hang(*args):
+    Path("hanging").write_text("")
+    time.sleep(60)
+
+strategies.CHUNKERS["recursive"] = hang
+app(["run", "-c", sys.argv[1]])
+"""
+
+
+@pytest.mark.parametrize("sent,code", [(signal.SIGINT, 130), (signal.SIGTERM, 143),
+                                       (signal.SIGKILL, -9)])
+def test_stopped_run_status(tmp_path, corpus, isolated, sent, code):
+    config = str(cfg_file(tmp_path, corpus))
+    process = subprocess.Popen([sys.executable, "-c", STOPPABLE, config], cwd=tmp_path,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 30
+        while not (tmp_path / "hanging").exists():
+            assert process.poll() is None and time.monotonic() < deadline
+            time.sleep(0.02)
+        assert read_status(tmp_path / "data").state == "running"
+        process.send_signal(sent)
+        assert process.wait(timeout=30) == code
+    finally:
+        process.kill()
+        process.wait()
+    found = read_status(tmp_path / "data")
+    if sent == signal.SIGKILL:
+        assert found.finished_at is None and found.state == "interrupted"
+    else:
+        assert found.state == "failed" and found.exit_code == code
+        assert found.counts["documents"] > 0
+        assert any("broken.pdf" in e["message"] for e in found.errors)
+        assert "stopped" in found.errors[-1]["message"]
+    with output_lock(tmp_path / "data"):
+        pass
+
+
+@pytest.mark.parametrize("code", [1, 2, 3])
+def test_module_exit_codes(tmp_path, corpus, isolated, code):
+    source = tmp_path / "unmounted" if code == 1 else corpus
+    config = str(cfg_file(tmp_path, source))
+    command = "chunk" if code == 2 else "run"
+    held = output_lock(tmp_path / "data") if code == 3 else contextlib.nullcontext()
+    with held:
+        done = subprocess.run([sys.executable, "-m", "ragpipe.cli", command, "-c", config],
+                              cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert done.returncode == code, done.stdout + done.stderr
+    if code == 1:
+        assert read_status(tmp_path / "data").exit_code == 1
+
+
+# Approving a shrink from the command line
+
+
+def test_approve_count(tmp_path, pinecone_key, index_backend, monkeypatch):
+    runner.invoke(app, ["run", "-c", index_file(tmp_path, 10)])
+    config = index_file(tmp_path, 3)
+    runner.invoke(app, ["ingest", "-c", config])
+    runner.invoke(app, ["chunk", "-c", config])
+    monkeypatch.setattr(cli, "_is_terminal", lambda: True)  # still no prompt
+    r = runner.invoke(app, ["index", "-c", config, "--approve-count", "3"], input="n\n")
+    assert r.exit_code == 0 and "index_deleted: 7" in r.output and "[y/N]" not in r.output, r.output
+    assert len(index_backend.texts()) == 3
+    assert read_status(tmp_path / "data").state == "ok"
+
+
+def test_stale_approval_refused(tmp_path, pinecone_key, index_backend):
+    runner.invoke(app, ["run", "-c", index_file(tmp_path, 100)])
+    before = index_backend.texts()
+    config = index_file(tmp_path, 39)
+    runner.invoke(app, ["ingest", "-c", config])
+    runner.invoke(app, ["chunk", "-c", config])
+    r = runner.invoke(app, ["index", "-c", config, "--approve-count", "40"])
+    assert r.exit_code == 1 and "shrink" in r.output, r.output
+    assert index_backend.texts() == before
+    found = read_status(tmp_path / "data")
+    assert found.state == "failed" and found.errors[-1]["stage"] == "index_failed"
+
+
+@pytest.mark.parametrize("args", [
+    ["index", "--approve-count", "0"], ["index", "--approve-count", "-3"],
+    ["index", "--approve-count", "x"], ["run", "--approve-count", "3"],
+])
+def test_approve_count_refused(tmp_path, isolated, args):
+    r = runner.invoke(app, [*args, "-c", index_file(tmp_path, 3)])
+    assert r.exit_code == 2 and not (tmp_path / "data").exists(), r.output
 
 
 # Ask

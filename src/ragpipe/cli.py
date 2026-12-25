@@ -1,12 +1,13 @@
-"""ragpipe command line: ingest, crawl, chunk, run, index, search, ask, eval."""
+"""ragpipe command line: ingest, crawl, chunk, run, index, search, ask, eval, demo."""
 
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 import traceback
 import unicodedata
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from enum import Enum
 from pathlib import Path
 from typing import Iterator, Optional
@@ -22,6 +23,7 @@ from ragpipe.graph.builder import ApprovalPending, run_pipeline, stored_run
 from ragpipe.graph.nodes import FAILING_STAGES, leaks_secret
 from ragpipe.lock import BusyError, output_locks
 from ragpipe.observability import scrub, tracing
+from ragpipe.runs import recorded_run
 
 # Local variables can hold keys, so tracebacks must not show them.
 app = typer.Typer(help="RAG pipeline: ingest files, crawl the web, chunk, index, search and ask them.",
@@ -73,6 +75,8 @@ def _reported_errors() -> Iterator[None]:
     """One message and exit code for each kind of failure, without key values."""
     try:
         yield
+    except typer.Exit:  # already reported
+        raise
     except ValidationError as exc:
         typer.echo(scrub(f"Invalid config:\n{exc}"))
         raise typer.Exit(2)
@@ -96,46 +100,66 @@ def _reported_errors() -> Iterator[None]:
 
 
 def _execute(command: str, config: Path, overrides: list[str] | None, stages: list[str],
-             strategy: str | None = None, resume: str | None = None) -> None:
+             strategy: str | None = None, resume: str | None = None,
+             approve_count: int | None = None) -> None:
     _load_env()
     run_id = resume or uuid4().hex
     with _reported_errors():
-        try:
-            cfg = load_config(config, overrides or [], strategy=strategy)
-            if command == "run" and cfg.vector_store is not None:
-                stages = [*stages, "index"]
-            # A resumed run executes its stored config and stages, so check and lock those.
-            running = cfg
-            if resume is not None:
-                stored = stored_run(cfg.output_dir, resume)
-                if stored is None:
-                    raise ValueError(f"no run with id {resume!r} in "
-                                     f"{cfg.output_dir / 'checkpoints.sqlite'}")
-                running, stages = Config.model_validate(stored["config"]), stored.get("stages", [])
-            approve = None
-            if "index" in stages:
-                from ragpipe.indexing.stores import check_index_ready
+        cfg = load_config(config, overrides or [], strategy=strategy)
+        if command == "run" and cfg.vector_store is not None:
+            stages = [*stages, "index"]
+        # A resumed run executes its stored config and stages, so check and lock those.
+        running = cfg
+        if resume is not None:
+            stored = stored_run(cfg.output_dir, resume)
+            if stored is None:
+                raise ValueError(f"no run with id {resume!r} in "
+                                 f"{cfg.output_dir / 'checkpoints.sqlite'}")
+            running, stages = Config.model_validate(stored["config"]), stored.get("stages", [])
+        approve = None
+        if "index" in stages:
+            from ragpipe.indexing.stores import check_index_ready
 
-                check_index_ready(running)
-                approve = _ask_approval if _is_terminal() else None
-            with output_locks(cfg.output_dir, running.output_dir):
-                typer.echo(f"run_id: {run_id}")  # first, so that a crashed run can be resumed
-                with tracing(cfg, f"ragpipe {command}", ["cli", command]) as tracer:
-                    state = run_pipeline(cfg, stages, run_id=run_id, resume=resume is not None,
-                                         callbacks=tracer.callbacks, approve=approve)
-        except ApprovalPending as exc:
-            typer.echo(f"Error: {exc}; nothing was changed. Resume it in a terminal to answer.")
-            raise typer.Exit(1)
-        except typer.Abort:  # end of input or Ctrl+C at the approval prompt
-            # The same --set options, or the run may be looked for in another output_dir. They are
-            # validated against the strategy, so that has to be the same too.
-            later = shlex.join(["ragpipe", "run", "-c", str(config),
-                                *(["--strategy", strategy] if strategy is not None else []),
-                                *(arg for item in overrides or [] for arg in ("--set", item)),
-                                "--resume", run_id])
-            typer.echo(scrub(f"\nNo answer, so nothing was deleted. To answer later: {later}"))
-            raise typer.Exit(1)
+            check_index_ready(running)
+            # With a count given, nobody is asked.
+            approve = _ask_approval if approve_count is None and _is_terminal() else None
+        with output_locks(cfg.output_dir, running.output_dir):
+            recording = (recorded_run(running.output_dir, run_id,
+                                      lambda: stored_run(cfg.output_dir, run_id) or {})
+                         if command in ("run", "index") else nullcontext())
+            with recording as record:
+                # Inside the record, so that it sees the exit code each failure gets.
+                with _reported_errors():
+                    try:
+                        typer.echo(f"run_id: {run_id}")  # first, so a crashed run can be resumed
+                        with tracing(cfg, f"ragpipe {command}", ["cli", command]) as tracer:
+                            state = run_pipeline(
+                                cfg, stages, run_id=run_id, resume=resume is not None,
+                                callbacks=tracer.callbacks, approve=approve,
+                                approved_count=approve_count)
+                    except ApprovalPending as exc:
+                        typer.echo(f"Error: {exc}; nothing was changed. "
+                                   "Resume it in a terminal to answer.")
+                        raise typer.Exit(1)
+                    except typer.Abort:  # end of input or Ctrl+C at the approval prompt
+                        # The same --set options, or the run may be looked for in another
+                        # output_dir. They are validated against the strategy, so that has to
+                        # be the same too.
+                        later = shlex.join(
+                            ["ragpipe", "run", "-c", str(config),
+                             *(["--strategy", strategy] if strategy is not None else []),
+                             *(arg for item in overrides or [] for arg in ("--set", item)),
+                             "--resume", run_id])
+                        typer.echo(scrub("\nNo answer, so nothing was deleted. "
+                                         f"To answer later: {later}"))
+                        raise typer.Exit(1)
+                    if record is not None:
+                        record.report(state)
+                    _show(state)
 
+
+def _show(state: dict) -> None:
+    """Print a finished run; exit 1 if a step failed."""
     for key, value in state.get("counts", {}).items():
         typer.echo(f"{key}: {value}")
     for key in ("documents_path", "chunks_path", "parents_path"):
@@ -180,9 +204,13 @@ def run(config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt,
 
 
 @app.command()
-def index(config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt) -> None:
+def index(config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt,
+          approve_count: Optional[int] = typer.Option(
+              None, "--approve-count", min=1,
+              help="Accept a large deletion that leaves exactly this many chunks. "
+                   "Never asks.")) -> None:
     """Sync the existing chunks.jsonl to the vector store. Does not ingest, crawl or chunk."""
-    _execute("index", config, set_, ["index"])
+    _execute("index", config, set_, ["index"], approve_count=approve_count)
 
 
 PREVIEW_CHARS = 200
@@ -553,3 +581,61 @@ def eval_review(
             _show_agreement(review.agreement(data, saved.reviews))
     if stopped:
         raise typer.Exit(1)
+
+
+@app.command()
+def demo(config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt,
+         strategy: Optional[str] = StrategyOpt,
+         search_mode: Optional[SearchMode] = SearchOpt,
+         rerank: Optional[bool] = RerankOpt,
+         update_config: Optional[list[Path]] = typer.Option(
+             None, "--update-config",
+             help="A config the Update tab can run (repeatable). Default: the --config one."),
+         port: Optional[int] = typer.Option(None, "--port", min=1, max=65535,
+                                            help="Port on 127.0.0.1. Default: 8501."),
+         save_examples: bool = typer.Option(
+             False, "--save-examples",
+             help="Ask about 5 example questions, save the answers for the page, and exit. "
+                  "Costs Gemini requests."),
+         question: Optional[list[str]] = typer.Option(
+             None, "--question",
+             help="With --save-examples: ask this instead of benchmark questions (repeatable).")
+         ) -> None:
+    """Open the demo page on 127.0.0.1: ask, compare searches, see results, update the index."""
+    _load_env()
+    with _reported_errors():
+        from ragpipe.demo import data, streamlit_command
+
+        cfg = load_config(config, set_ or [], strategy=strategy)
+        _search_options(cfg, search_mode, rerank)
+        updates = update_config or [config]
+        for path in updates:
+            load_config(path)  # before the page starts
+        if save_examples:
+            from ragpipe.query.generate import AnswerError
+
+            try:
+                data.save_examples(cfg, data.EXAMPLES_FILE, question or [],
+                                   echo=lambda line: typer.echo(_printable(line)))
+            except (AnswerError, data.CannotSave) as exc:
+                typer.echo(f"Error: {_printable(scrub(str(exc)))}; "
+                           f"{data.EXAMPLES_FILE} was not changed")
+                raise typer.Exit(1)
+            return
+        if question:
+            raise ValueError("--question only goes with --save-examples")
+        if not data._installed("streamlit"):
+            raise ValueError("the demo page needs streamlit: pip install -e '.[demo]'")
+        arguments = streamlit_command({
+            "config": str(config), "set": set_ or [], "strategy": strategy,
+            "search": search_mode.value if search_mode else None, "rerank": rerank,
+            "update_configs": [str(path) for path in updates]}, port)
+
+    typer.echo("Serving on 127.0.0.1 only; Ctrl+C stops the page.")
+    sys.stdout.flush()
+    # Replaces this process, so Ctrl+C and signals reach the server itself.
+    os.execv(arguments[0], arguments)
+
+
+if __name__ == "__main__":
+    app()

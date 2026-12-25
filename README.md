@@ -1,9 +1,34 @@
 # ragpipe
 
-RAG pipeline: ingest local files and crawled web pages, chunk them with a strategy you
-choose, and keep a vector index in sync with the chunks. LangChain does the work inside each stage; LangGraph runs the stages
-(files and web in parallel, then the chosen chunker, then validation) and checkpoints each
-run so a failed run can be resumed.
+A RAG pipeline that keeps a vector index in step with local files and web pages, answers
+questions from it with Gemini and cited passages, and measures how good the search and the
+answers are.
+
+```mermaid
+flowchart LR
+    subgraph update["Update (ragpipe run, or the demo page's button)"]
+        files[Local files] --> merge[merge and de-duplicate]
+        web[Web pages] --> merge
+        merge --> chunk[chunk] --> validate[validate] --> approve[approve large deletions]
+        approve --> embed[embed changed chunks locally]
+    end
+    embed --> index[(Pinecone or Chroma)]
+    subgraph query["Question (ragpipe ask, or the demo page)"]
+        question[Question] --> search[dense or hybrid search] --> rerank[rerank, optional] --> generate[Gemini answer with citations]
+    end
+    index --> search
+    search --> evaluate[ragpipe eval]
+    generate --> evaluate
+    generate -.-> langfuse[Langfuse traces]
+    evaluate --> reports[(reports in output_dir/eval)]
+```
+
+LangChain does the work inside each stage; LangGraph runs the stages (files and web in
+parallel, then the chosen chunker, then validation) and checkpoints each run so a failed run
+can be resumed.
+
+**Results, screenshots and the video** will be added here after the first full run. Every
+number will come from a saved report.
 
 ## Setup
 
@@ -400,7 +425,7 @@ saved scores, with fixed ids and times, so none is duplicated.
 
 ## Tracing with Langfuse (optional)
 
-Command-line runs can be traced in [Langfuse](https://langfuse.com), one step per graph node.
+Command-line runs, and questions asked on the demo page, can be traced in [Langfuse](https://langfuse.com), one step per graph node.
 
 1. Create a free project at <https://cloud.langfuse.com>.
 2. Add its three variables to `.env` (gitignored) in the folder you run `ragpipe` from, or
@@ -434,6 +459,103 @@ indexing private documents. The values of `LANGFUSE_SECRET_KEY`, `PINECONE_API_K
 Tracing never fails a run: with missing keys or Langfuse unreachable you get one warning.
 Agent calls (below) are never traced. Without the block, `langfuse` is not loaded.
 
+## Updating the index
+
+Nothing runs automatically: there is no cron job, scheduler or timer. The index changes only
+when you start a run:
+
+```bash
+.venv/bin/ragpipe run -c configs/wikipedia.yaml    # ingest, crawl, chunk and index
+.venv/bin/ragpipe index -c configs/wikipedia.yaml  # only index the chunks already there
+```
+
+If an update would shrink a namespace by more than half, a run in a terminal asks you first
+and any other run is refused. To accept it without being asked, give the number of chunks
+that should be left:
+
+```bash
+.venv/bin/ragpipe index -c configs/wikipedia.yaml --approve-count 39
+```
+
+If there are no longer exactly 39 chunks, a large deletion is refused.
+
+`run` and `index` record their last run in `run_status.json` in the output folder (for
+example `data/wikipedia/run_status.json`): the `run_id`, start and finish times, exit code,
+counts, warnings and errors. A run with no finish time is still going, or was interrupted if
+its process is gone. A run that stops before it takes the output folder, for example on a
+bad config, a missing key or a busy folder (exit code 3), leaves the file as it was. Other
+commands and the agent never write it.
+
+The demo page's Update tab (see Demo page) starts the same run in the background. Its output
+goes to `data/logs/run-<UTC time>.log` under the folder you start the page from.
+
+## Demo page
+
+A local page with four tabs: **Ask** (a cited answer; each citation opens the exact passage
+and its source), **Compare** (one question under dense, dense+rerank, hybrid and
+hybrid+rerank; no Gemini), **Results** (the measured scores) and **Update** (update the index
+with one click).
+
+Install and open it:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[tokens,index,rag,observability,demo]'
+.venv/bin/ragpipe run -c configs/legalbench.yaml      # once, to build the index
+.venv/bin/ragpipe demo -c configs/legalbench.yaml --update-config configs/wikipedia.yaml
+```
+
+Then open <http://127.0.0.1:8501>. Keys go in `.env` as for the other commands. Stop the page
+with Ctrl+C.
+
+- It serves on `127.0.0.1` only, with Streamlit's usage statistics off. `--port N` picks
+  another port.
+- `-c` is the config that answers questions. `--set`, `--strategy`, `--search` and
+  `--rerank` / `--no-rerank` work as for `ask`.
+- `--update-config PATH` (repeatable) names the configs the Update tab can run; without it,
+  the `-c` one. An update runs the file as it is: `--set` and `--strategy` do not apply to it.
+- Anything missing (a key, a model name, a package, the index, a report) is a message on
+  the page with what to do.
+- `configs/legalbench.yaml` searches only `txt` sources (`retrieval.filter`), so the
+  Wikipedia pages that `configs/wikipedia.yaml` adds do not appear in its answers. Add
+  `--set 'retrieval.filter={}'` to search them too.
+
+**Ask** sends one Gemini request each time you press the button (more only if one is retried),
+and never otherwise. It counts towards the daily cap and is traced as `ask` is.
+
+Type the model in the **Gemini model** field; Google's
+[model list](https://ai.google.dev/gemini-api/docs/models) has the names, with or without
+`models/` in front. The field starts with `llm.model` from the config or from
+`--set llm.model=<a-gemini-model-name>`, and is empty when there is neither. What you type
+answers the next question, is kept for that browser session only, and does not change the
+config. Without an `llm` block the other `llm` settings have their defaults, a cap of 300
+requests a day included; to change one, set it in an `llm` block or with `--set`, together
+with `llm.model`.
+
+**Example answers.** This asks about 5 questions from the evaluation benchmarks for real, one
+Gemini request each, and saves them in `docs/demo/saved_answers.json`; the page then shows
+them without calling Gemini. The file holds questions, passages (with local files named
+without their folders) and answers. It is replaced only if every question was answered.
+
+```bash
+.venv/bin/ragpipe demo -c configs/legalbench.yaml --set llm.model=<a-gemini-model-name> \
+    --save-examples
+```
+
+If your retrieval reports of dense search and of another setup show a question that only the
+other one finds, it is the first example. Without an `evaluation` block, give the questions
+with `--question` (repeatable).
+
+**Results** reads the `eval/` folder of each config's output folder and of the folders beside
+it, so `data/legalbench` also finds `data/legalbench_recursive`. It shows the newest report of
+each setup (chunking, search mode, reranker, `k`, filter and models) and marks those that
+cover other questions as not comparable.
+
+**Update** runs `ragpipe run` in the background. It goes on if you close the browser or stop
+the page, and the page finds it again. If it would delete more than half of the chunks, it
+is refused and the page shows both counts; your approval covers that exact count only. The
+log is in `data/logs/`.
+
 ## Chunking strategies
 
 - `recursive` (simple): `RecursiveCharacterTextSplitter`; `chunk_size`, `chunk_overlap`,
@@ -446,6 +568,20 @@ Agent calls (below) are never traced. Without the block, `langfuse` is not loade
 Static HTML only (no JavaScript rendering). Respects robots.txt, stays inside
 `allowed_domains` (defaults to the seed/sitemap hosts), waits `delay_s` between requests
 to a host, retries 5xx errors. Sitemaps must be plain XML (`.gz` is not supported).
+
+A crawl skips unchanged pages. `crawl_cache.json` in the output folder holds each page's
+`ETag`, `Last-Modified` and links. When the site answers `304 Not Modified`, the stored
+document is kept as it is and the cached links are still followed. Delete
+`crawl_cache.json` to force a full refetch.
+
+What happens to a page's stored document:
+
+- Transport error, 5xx, or a 4xx such as `403` or `429`: kept, its cached links are still
+  followed, and the error is reported.
+- `404`, `410`, a redirect, or a page that is no longer linked or allowed: dropped.
+- No page answered at all, with errors: the run reports `crawl_failed`, and
+  `documents.web.jsonl` and the cache are left as they were.
+- A sitemap that cannot be read: the URLs it listed last time are visited.
 
 ## Tests
 

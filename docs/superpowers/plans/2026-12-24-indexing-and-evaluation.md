@@ -473,7 +473,7 @@ You score a few answers yourself, and the command reports how often the judge ag
 - `WebCrawlerLoader(config, previous: dict[str, Document] | None = None, cache: CrawlCache | None = None)`
 - `CrawlResult.reused_only: bool = False`, true when no page answered 200 or 304
 
-- [ ] Step 1: Write failing tests:
+- [x] Step 1: Write failing tests:
   - `test_sends_validators`: `If-None-Match` and `If-Modified-Since`.
   - `test_304_reuses_doc_and_links`: linked pages are still visited.
   - `test_304_without_previous_doc`: refetched without validators.
@@ -481,9 +481,9 @@ You score a few answers yourself, and the command reports how often the judge ag
   - `test_gone_page_dropped`: 404 and 410 do not reuse the old document.
   - `test_corrupt_cache_ignored`: treated as empty.
   - `test_all_pages_failed_is_crawl_failed`: a network outage still reports `crawl_failed`.
-- [ ] Step 2: Run both files. Expected: the new tests fail.
-- [ ] Step 3: Implement. Write `documents.web.jsonl` first, then the cache, atomically as in `write_jsonl`. The README says to delete `crawl_cache.json` to force a full refetch.
-- [ ] Step 4: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: skip unchanged pages when crawling`.
+- [x] Step 2: Run both files. Expected: the new tests fail.
+- [x] Step 3: Implement. Write `documents.web.jsonl` first, then the cache, atomically as in `write_jsonl`. The README says to delete `crawl_cache.json` to force a full refetch.
+- [x] Step 4: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: skip unchanged pages when crawling`.
 
 ### Task 7: Run status and launcher
 
@@ -496,21 +496,21 @@ You score a few answers yourself, and the command reports how often the judge ag
 - Produces `start_update(config: Path, approve_count: int | None = None) -> tuple[subprocess.Popen, Path]`: the process and its log file, `data/logs/run-<UTC time>.log`.
 - Produces CLI option `ragpipe index --approve-count N`, passed on as `approved_count`.
 
-- [ ] Step 1: Write failing tests in `tests/test_runs.py`:
+- [x] Step 1: Write failing tests in `tests/test_runs.py`:
   - `test_status_round_trip`, and `test_corrupt_status_is_none`
   - `test_dead_process_is_interrupted`: `finished_at` is `None` and the pid is gone.
   - `test_start_update_command`: without a count it runs `[sys.executable, "-m", "ragpipe.cli", "run", "-c", CONFIG]`; with one, `index -c CONFIG --approve-count N`. It uses an argument list, no shell, `stdin=DEVNULL` and `start_new_session=True`.
   - `test_finished_child_is_not_running`: a finished child process is reaped, so its pid does not look alive.
-- [ ] Step 2: Write failing tests in `tests/test_cli.py`:
+- [x] Step 2: Write failing tests in `tests/test_cli.py`:
   - `test_run_writes_status`: running at the start; exit code, counts and errors at the end.
   - `test_crash_writes_failed_status`: a node raises, giving `failed` with exit code 1.
   - `test_busy_does_not_overwrite_status`: exit 3 leaves the running run's file unchanged.
   - `test_stale_approval_refused`: `--approve-count 40` with 39 chunks exits 1 and leaves the vectors unchanged.
-- [ ] Step 3: Run both files. Expected: the new tests fail.
-- [ ] Step 4: Implement. Write the status only while holding `output_lock`, atomically (temp file, then rename). Reap the child with a daemon thread calling `wait()`. Add `if __name__ == "__main__": app()` to `cli.py`.
-- [ ] Step 5: README: how to update from the terminal, and that nothing runs automatically.
+- [x] Step 3: Run both files. Expected: the new tests fail.
+- [x] Step 4: Implement. Write the status only while holding `output_lock`, atomically (temp file, then rename). Reap the child with a daemon thread calling `wait()`. Add `if __name__ == "__main__": app()` to `cli.py`.
+- [x] Step 5: README: how to update from the terminal, and that nothing runs automatically.
 - [ ] Step 6: Live check with the user's key: `ragpipe run -c configs/wikipedia.yaml` twice. The second run adds chunks only for pages that changed.
-- [ ] Step 7: Run `.venv/bin/pytest -q`, expect a pass. Commit `feat: run status and background index updates`.
+- [x] Step 7: Run `.venv/bin/pytest -q`, expect a pass. Commit `feat: run status and background index updates`.
 
 ### Task 14: Demo
 
@@ -532,7 +532,7 @@ A local Streamlit page with four tabs, plus a recorded video for the README:
 - Produces `render_update_tab(configs: list[Path]) -> None`.
 - `ragpipe demo -c CONFIG` gains a repeatable `--update-config PATH`. It defaults to `CONFIG`. For your setup: `ragpipe demo -c configs/legalbench.yaml --update-config configs/wikipedia.yaml`.
 
-- [ ] Step 1: Write failing tests, using Streamlit's `AppTest` for the page:
+- [x] Step 1: Write failing tests, using Streamlit's `AppTest` for the page:
   - `test_example_uses_saved_answer`: clicking an example makes no Gemini call.
   - `test_live_question_respects_cap`: at the cap, the page shows a message, not a traceback.
   - `test_missing_keys`: saved examples and results still work, and live questions are disabled with a reason.
@@ -540,10 +540,10 @@ A local Streamlit page with four tabs, plus a recorded video for the README:
   - `test_showcase`: only questions with `hit` 0 in dense and 1 in the other report.
   - `test_no_reports_yet`: the Results tab names the command to run.
   - `test_passage_shown_as_plain_text`: HTML or Markdown in a crawled page is not rendered.
-- [ ] Step 2: Run the file, expect a fail. Implement. Load the models once per session with Streamlit's resource cache.
+- [x] Step 2: Run the file, expect a fail. Implement. Load the models once per session with Streamlit's resource cache.
 - [ ] Step 3: Save answers for about 5 example questions. Pick one from `showcase` if there is one. If hybrid search never wins, say so and show the real result instead.
 - [ ] Step 4: Run `.venv/bin/pytest -q`, expect a pass. Open the page and try each tab.
-- [ ] Step 5: Write failing tests in `tests/test_demo_update.py` with `AppTest` and a stubbed `start_update`:
+- [x] Step 5: Write failing tests in `tests/test_demo_update.py` with `AppTest` and a stubbed `start_update`:
   - `test_button_starts_one_update`, and `test_button_disabled_while_running`
   - `test_page_finds_running_update`: a new session reads the status file.
   - `test_busy_message`: exit code 2 or 3 shows the end of the log, not a traceback.
@@ -552,10 +552,14 @@ A local Streamlit page with four tabs, plus a recorded video for the README:
   - `test_update_disabled_without_pinecone_key`: gives the reason.
   - `test_stale_index_warning`: shown at 5 days, not at 4.
   - `test_search_reloads_after_update`
-- [ ] Step 6: Run the file, expect a fail. Implement the Update tab. Refresh the status every 2 seconds with a Streamlit fragment. Include each config's `finished_at` in the cache key for the store and the BM25 index, but not for the models.
+- [x] Step 6: Run the file, expect a fail. Implement the Update tab. Refresh the status every 2 seconds with a Streamlit fragment. Include each config's `finished_at` in the cache key for the store and the BM25 index, but not for the models.
 - [ ] Step 7: Run `.venv/bin/pytest -q`, expect a pass. Click the button on the real page, close the browser mid-run, and reopen it. Commit `feat: demo page with index updates`.
-- [ ] Step 8: Write `docs/demo/script.md`, a 2-minute outline: the problem, an index update, a cited answer, the search comparison, the Langfuse trace, the results. The user records the video.
+- [x] Step 8: Write `docs/demo/script.md`, a 2-minute outline: the problem, an index update, a cited answer, the search comparison, the Langfuse trace, the results. The user records the video.
 - [ ] Step 9: Put these at the top of the README: one sentence on what the project does, the architecture diagram, the results table, screenshots and the video link. Every number comes from a saved report. Check that no screenshot shows a key or an email address.
-- [ ] Step 10: Commit `docs: project overview and demo script`.
+- [x] Step 10: Commit `docs: project overview and demo script`.
+
+Steps 3, 4, 7 and 9 need the user's keys, data or results. The page was opened, every tab
+tried and an update followed through a closed browser in a cloud session, but only on a
+made-up corpus with Chroma, a stand-in embedder and reranker and a stand-in Gemini server.
 
 A public link is not part of this task. It would need spending limits and a host with enough memory for the embedding model, so decide that after the video.

@@ -17,6 +17,7 @@ from langgraph.types import interrupt
 from ragpipe.chunking.pipeline import run_chunking
 from ragpipe.chunking.validate import validate_chunks
 from ragpipe.config import Config
+from ragpipe.crawling.cache import CrawlCache
 from ragpipe.crawling.web_loader import WebCrawlerLoader
 from ragpipe.graph.state import PipelineState
 from ragpipe.ingestion.pipeline import ingest_files
@@ -26,6 +27,7 @@ from ragpipe.observability import SECRET_VARS, scrub
 FILES_DOCS = "documents.files.jsonl"
 WEB_DOCS = "documents.web.jsonl"
 DOCUMENTS = "documents.jsonl"
+CRAWL_CACHE = "crawl_cache.json"
 
 # Errors from these stages mean the run failed; the rest are warnings.
 FAILING_STAGES = {"validate", "ingest_failed", "crawl_failed", "index_failed"}
@@ -136,16 +138,26 @@ def ingest_files_node(state: PipelineState) -> dict:
             "counts": {"files_documents": len(result.documents)}, "errors": errors}
 
 
+def _previous_web(path: Path) -> dict:
+    """The last crawl's documents by URL; none if the file is missing or damaged."""
+    try:
+        return {doc.metadata["source"]: doc for doc in read_jsonl(path)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
 def crawl_web_node(state: PipelineState) -> dict:
     cfg = _cfg(state)
-    result = asyncio.run(WebCrawlerLoader(cfg.crawling).acrawl())
-    path = _out(cfg) / WEB_DOCS
+    path, cache_path = _out(cfg) / WEB_DOCS, _out(cfg) / CRAWL_CACHE
+    cache = CrawlCache.load(cache_path)
+    result = asyncio.run(WebCrawlerLoader(cfg.crawling, _previous_web(path), cache).acrawl())
     errors = [_err("crawl", e) for e in result.errors]
-    if not result.documents and result.errors:
+    if result.errors and (result.reused_only or not result.documents):
         # e.g. network down: keep the last good crawl instead of wiping it
         errors.append(_err("crawl_failed", f"no pages could be fetched; kept the previous {WEB_DOCS}"))
         return {"counts": {"web_documents": 0}, "errors": errors}
     write_jsonl(path, result.documents)
+    cache.save(cache_path)  # after the documents it describes
     return {"web_docs_path": str(path),
             "counts": {"web_documents": len(result.documents)}, "errors": errors}
 
@@ -162,6 +174,7 @@ def merge_dedupe(state: PipelineState) -> dict:
         (out / FILES_DOCS).unlink(missing_ok=True)
     if not _has_web(cfg):
         (out / WEB_DOCS).unlink(missing_ok=True)
+        (out / CRAWL_CACHE).unlink(missing_ok=True)
     seen, merged = set(), []
     for name in (FILES_DOCS, WEB_DOCS):
         path = out / name

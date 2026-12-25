@@ -1,17 +1,24 @@
 # tests/test_graph.py
+import json
 import subprocess
 import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
+import respx
 from langchain_core.documents import Document
 from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.vectorstores import InMemoryVectorStore
+from ragpipe.agent.graph import handle_request
 from ragpipe.config import Config
 from ragpipe.embedding.embedders import EMBEDDERS
 from ragpipe.graph.builder import ApprovalPending, build_ingestion_graph, run_pipeline
 from ragpipe.indexing.prepare import IndexingError
 from ragpipe.indexing.stores import RECORD_NAMESPACES, VECTOR_STORES, StoreHandle
+from langgraph.checkpoint.sqlite import SqliteSaver
 from ragpipe.graph import nodes
 from ragpipe.chunking import strategies
 from ragpipe.crawling.web_loader import CrawlResult
@@ -27,7 +34,7 @@ def make_cfg(tmp_path, corpus=None, seeds=(), strategy="recursive"):
 @pytest.fixture
 def fake_crawler(monkeypatch):
     class Fake:
-        def __init__(self, cfg): pass
+        def __init__(self, *args): pass
         async def acrawl(self):
             return CrawlResult([Document(page_content="Web page text about chunking. " * 5,
                                          metadata={"source": "https://e.com/", "source_type": "web",
@@ -81,6 +88,69 @@ def test_resume_after_failure(tmp_path, corpus, monkeypatch):
     assert out["counts"]["chunks"] > 0 and calls["ingest"] == 1
 
 
+@pytest.fixture
+def slow_checkpoints(monkeypatch):
+    """A slow disk: a step that starts without waiting for the last save will not find it."""
+    real = SqliteSaver.put
+
+    def put(*args, **kwargs):
+        time.sleep(0.2)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(SqliteSaver, "put", put)
+
+
+def checkpoint_on_disk(cfg, run_id):
+    """The values in the last saved checkpoint, without the writes still pending on it."""
+    with SqliteSaver.from_conn_string(str(Path(cfg.output_dir) / "checkpoints.sqlite")) as saver:
+        found = saver.get_tuple({"configurable": {"thread_id": run_id}})
+    return found.checkpoint["channel_values"] if found else {}
+
+
+def test_step_is_saved_before_the_next_starts(tmp_path, corpus, monkeypatch, slow_checkpoints):
+    """In a new run and in a resumed one, so that a killed process loses only the step it was in."""
+    cfg, saved = make_cfg(tmp_path, corpus), {}
+    real_chunker, real_validate = strategies.CHUNKERS["recursive"], nodes.validate
+
+    def on_disk(step):
+        saved[step] = set(checkpoint_on_disk(cfg, "r1").get("counts", {}))
+
+    def crash(*args):
+        on_disk("chunk")
+        raise RuntimeError("boom")
+
+    def validate(state):
+        on_disk("validate")
+        return real_validate(state)
+
+    monkeypatch.setattr(nodes, "validate", validate)
+    monkeypatch.setitem(strategies.CHUNKERS, "recursive", crash)
+    with pytest.raises(RuntimeError, match="boom"):
+        run_pipeline(cfg, ["ingest", "chunk"], run_id="r1")
+    assert "documents" in saved["chunk"]
+    monkeypatch.setitem(strategies.CHUNKERS, "recursive", real_chunker)
+    run_pipeline(cfg, ["ingest", "chunk"], run_id="r1", resume=True)
+    assert "chunks" in saved["validate"]
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_approval_is_saved_before_indexing_starts(tmp_path, index_backend, monkeypatch, later,
+                                                  slow_checkpoints):
+    """Answered at once, or by resuming the paused run."""
+    cfg, saved = shrunk(tmp_path, index_backend), []
+    real = nodes.embed_index_node
+
+    def embed_index(state):
+        saved.append(checkpoint_on_disk(cfg, "p1").get("approved_count"))
+        return real(state)
+
+    monkeypatch.setattr(nodes, "embed_index_node", embed_index)
+    if later:
+        with pytest.raises(NoAnswer):
+            run_pipeline(cfg, ALL, run_id="p1", approve=no_answer)
+    out = run_pipeline(cfg, ALL, run_id="p1", resume=later, approve=Recorder(True))
+    assert saved == [3] and out["counts"]["index_deleted"] == 7
+
+
 def test_failed_ingest_keeps_previous_files(tmp_path, corpus):
     run_pipeline(make_cfg(tmp_path, corpus), ["ingest"])
     out = run_pipeline(make_cfg(tmp_path, tmp_path / "unmounted"), ["ingest", "chunk"])
@@ -97,7 +167,7 @@ def test_failed_crawl_keeps_previous_web(tmp_path, monkeypatch):
     ])
 
     class Fake:
-        def __init__(self, cfg): pass
+        def __init__(self, *args): pass
         async def acrawl(self): return next(results)
     monkeypatch.setattr(nodes, "WebCrawlerLoader", Fake)
     cfg = make_cfg(tmp_path, seeds=["https://e.com/"])
@@ -393,3 +463,139 @@ def test_phase1_run_imports_no_index_packages(tmp_path, corpus):
     done = subprocess.run([sys.executable, "-c", code, str(path)], capture_output=True,
                           text=True, cwd=tmp_path)
     assert done.returncode == 0, done.stderr
+
+
+# Conditional crawling
+
+PAGES = {"/": ("Home", ["/a", "/hub"]), "/a": ("A", []), "/hub": ("", ["/b"]), "/b": ("B", [])}
+
+
+@pytest.fixture
+def web():
+    """A small site that answers 304 to a current ETag; ``web.down`` makes every page fail."""
+    state = SimpleNamespace(down=set(), log=[])
+
+    def serve(request):
+        path = request.url.path
+        state.log.append(str(request.url))
+        if path in state.down or "*" in state.down:
+            raise httpx.ConnectError("down")
+        title, links = PAGES[path]
+        etag = f'"{path}:{title}"'
+        if request.headers.get("If-None-Match") == etag:
+            return httpx.Response(304)
+        a = "".join(f"<a href='{link}'>{'x' if title else ''}</a>" for link in links)
+        text = f"<p>{title}. {'Retrieval needs good chunks. ' * 8}</p>" if title else ""
+        return httpx.Response(200, headers={"Content-Type": "text/html", "ETag": etag}, text=(
+            f"<html><head><title>{title}</title></head><body><article>{text}{a}</article></body></html>"))
+
+    with respx.mock(assert_all_called=False) as router:
+        router.get("https://e.com/robots.txt").respond(404)
+        router.route(host="e.com").mock(side_effect=serve)
+        yield state
+
+
+def web_cfg(tmp_path, **extra):
+    return Config.model_validate({"crawling": {"seeds": ["https://e.com/"], "delay_s": 0, "retries": 0},
+                                  "output_dir": str(tmp_path / "data"), **extra})
+
+
+def web_rows(tmp_path):
+    return [(d.page_content, {k: v for k, v in d.metadata.items() if k != "fetched_at"})
+            for d in read_jsonl(tmp_path / "data" / "documents.web.jsonl")]
+
+
+def saved(tmp_path):
+    return [(tmp_path / "data" / name).read_bytes()
+            for name in ("documents.web.jsonl", "crawl_cache.json")]
+
+
+def test_second_crawl_gives_the_same_documents(tmp_path, web):
+    run_pipeline(web_cfg(tmp_path), ["crawl"])
+    first = web_rows(tmp_path)
+    out = run_pipeline(web_cfg(tmp_path), ["crawl"])
+    assert web_rows(tmp_path) == first and len(first) == 3 and not out["errors"]
+
+
+def test_second_crawl_embeds_nothing(tmp_path, web, index_backend):
+    cfg = web_cfg(tmp_path, **INDEX_BLOCKS)
+    stages = ["crawl", "chunk", "index"]
+    assert run_pipeline(cfg, stages)["counts"]["index_added"] == 3
+    counts = run_pipeline(cfg, stages)["counts"]
+    assert (counts["index_added"], counts["index_deleted"]) == (0, 0)
+
+
+def test_all_pages_failed_is_crawl_failed(tmp_path, web):
+    run_pipeline(web_cfg(tmp_path), ["crawl"])
+    before = saved(tmp_path)
+    web.down.add("*")
+    out = run_pipeline(web_cfg(tmp_path), ["crawl"])
+    assert [e["stage"] for e in out["errors"]].count("crawl_failed") == 1
+    assert saved(tmp_path) == before and out["counts"]["documents"] == 3
+
+
+def test_partly_failed_crawl_is_not_a_failure(tmp_path, web):
+    run_pipeline(web_cfg(tmp_path), ["crawl"])
+    web.down.add("/")
+    out = run_pipeline(web_cfg(tmp_path), ["crawl"])
+    assert {e["stage"] for e in out["errors"]} == {"crawl"} and out["counts"]["documents"] == 3
+
+
+def test_cache_written_after_documents(tmp_path, web, monkeypatch):
+    order = []
+    real_write, real_save = nodes.write_jsonl, nodes.CrawlCache.save
+    monkeypatch.setattr(nodes, "write_jsonl", lambda p, d: order.append(p.name) or real_write(p, d))
+    monkeypatch.setattr(nodes.CrawlCache, "save",
+                        lambda self, p: order.append(p.name) or real_save(self, p))
+    run_pipeline(web_cfg(tmp_path), ["crawl"])
+    assert order[:2] == ["documents.web.jsonl", "crawl_cache.json"]
+
+
+def test_crash_between_documents_and_cache(tmp_path, web, monkeypatch):
+    """New documents beside the old cache: the old validators must not vouch for them."""
+    run_pipeline(web_cfg(tmp_path), ["crawl"])
+    first, real_save = web_rows(tmp_path), nodes.CrawlCache.save
+
+    def crash(self, path):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setitem(PAGES, "/a", ("A changed", []))
+        m.setattr(nodes.CrawlCache, "save", crash)
+        with pytest.raises(KeyboardInterrupt):
+            run_pipeline(web_cfg(tmp_path), ["crawl"])
+    assert nodes.CrawlCache.save is real_save and web_rows(tmp_path) != first
+    run_pipeline(web_cfg(tmp_path), ["crawl"])  # the server is back on the version the cache knows
+    assert web_rows(tmp_path) == first
+
+
+@pytest.mark.parametrize("name", ["documents.web.jsonl", "crawl_cache.json"])
+def test_damaged_crawl_files_are_refetched(tmp_path, web, name):
+    run_pipeline(web_cfg(tmp_path), ["crawl"])
+    first = web_rows(tmp_path)
+    (tmp_path / "data" / name).write_text("{broken")
+    run_pipeline(web_cfg(tmp_path), ["crawl"])
+    assert web_rows(tmp_path) == first
+
+
+def test_dropped_web_source_removes_the_cache(tmp_path, web, corpus):
+    run_pipeline(web_cfg(tmp_path), ["crawl"])
+    run_pipeline(make_cfg(tmp_path, corpus), ["ingest"])
+    assert not (tmp_path / "data" / "crawl_cache.json").exists()
+
+
+def test_agent_crawl_keeps_cached_links_inside_allowed_hosts(tmp_path, web, monkeypatch):
+    monkeypatch.setenv("RAGPIPE_ALLOWED_HOSTS", "e.com")
+    monkeypatch.setenv("RAGPIPE_DATA_ROOT", str(tmp_path))
+    payload = json.dumps({**web_cfg(tmp_path).model_dump(mode="json", include={"crawling", "output_dir"}),
+                          "stages": ["crawl"]})
+    assert handle_request(payload)["status"] == "ok"
+    cache = tmp_path / "data" / "crawl_cache.json"
+    data = json.loads(cache.read_text())
+    data["https://e.com/"]["links"].append("http://169.254.169.254/secret")
+    cache.write_text(json.dumps(data))
+    web.down.add("/")
+    web.log.clear()
+    result = handle_request(payload)
+    assert result["status"] == "ok" and result["counts"]["documents"] == 3
+    assert all(url.startswith("https://e.com/") for url in web.log)
