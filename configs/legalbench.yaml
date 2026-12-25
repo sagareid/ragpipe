@@ -15,3 +15,13 @@ chunking:
     child_overlap: 32
 
 output_dir: ./data/legalbench
+
+embedding:
+  provider: huggingface
+  model: Qwen/Qwen3-Embedding-0.6B
+
+vector_store:
+  index: ragpipe
+
+observability:
+  environment: development

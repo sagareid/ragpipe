@@ -57,7 +57,7 @@ def _warn(message: str, *args: Any) -> None:
         log.warning(message, *args)
 
 
-def _scrub(text: str) -> str:
+def scrub(text: str) -> str:
     for name in SECRET_VARS:
         value = os.environ.get(name, "")
         if len(value) >= 8:
@@ -82,7 +82,7 @@ def _mask_secrets(*, params: Any) -> Any:
 
     def clean(value: Any) -> Any:
         if isinstance(value, str):
-            return _scrub(value)
+            return scrub(value)
         if isinstance(value, (list, tuple)):
             return [clean(item) for item in value]
         return value
@@ -108,7 +108,7 @@ def _connect(cfg: ObservabilityConfig) -> Tracer:
             level, message = super()._get_error_level_and_status_message(error)
             if not cfg.capture_content:
                 return level, f"{type(error).__name__}: {MASKED}"
-            return level, _scrub(message)
+            return level, scrub(message)
 
     client = Langfuse(environment=cfg.environment,
                       mask=None if cfg.capture_content else _mask_content,

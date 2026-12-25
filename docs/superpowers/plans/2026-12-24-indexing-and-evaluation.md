@@ -248,7 +248,7 @@ The graph becomes `validate → approve_index → embed_index → END`. `approve
 - `output_lock` and `BusyError`, moved to `ragpipe/lock.py` and still importable from `ragpipe.agent.graph`
 - CLI command `ragpipe index`; `run` adds the `index` stage only when `vector_store` is set
 
-- [ ] Step 1: Write failing graph tests:
+- [x] Step 1: Write failing graph tests:
   - `test_topology` includes `approve_index` and `embed_index`.
   - `test_shrink_approved`: the pause reports the recorded and new counts. After yes, the index shrinks.
   - `test_shrink_declined`: after no, `index_failed` is reported and the vectors are unchanged.
@@ -259,7 +259,7 @@ The graph becomes `validate → approve_index → embed_index → END`. `approve
   - `test_validation_errors_block_index`
   - `test_index_only_reuses_chunks`
   - `test_resume_after_index_failure`: chunking does not run again.
-- [ ] Step 2: Write failing CLI and agent tests:
+- [x] Step 2: Write failing CLI and agent tests:
   - `test_missing_key_fails_before_ingest`: exit 2, and no documents are written.
   - `test_index_without_vector_store`: exit 2 with a clear message.
   - `test_shrink_guard_exit_1`: for a non-interactive run, for a declined one, and for a paused run resumed without a terminal.
@@ -267,13 +267,13 @@ The graph becomes `validate → approve_index → embed_index → END`. `approve
   - `test_cli_busy_exit_3`: another run holds the lock on the same `output_dir`.
   - `test_traceback_hides_key`: an unexpected error never prints a fake key value.
   - `test_agent_rejects_index_stage` and `test_agent_cannot_resume_index_run`
-- [ ] Step 3: Run the three files. Expected: the new tests fail.
-- [ ] Step 4: Implement the graph. `IndexingError` becomes an `index_failed` error. Other exceptions propagate after `RetryPolicy(max_attempts=3)`.
-- [ ] Step 5: Implement the CLI. Create the `run_id` in `_execute`, print it before the pipeline starts and pass it to `run_pipeline`; today a crashed run never shows it. Pass `approve` (a yes/no prompt, default no) only when stdin is a terminal. Also add `check_index_ready` before the pipeline starts, `output_lock` around it, and `pretty_exceptions_show_locals=False` on the Typer app.
-- [ ] Step 6: Implement the agent check: `_check` rejects any stage outside `STAGES`, including stages of a stored run.
-- [ ] Step 7: Document `.env` setup, `ragpipe index`, namespaces, the approval pause, `allow_shrink` (for unattended runs) and exit code 3 in the README.
-- [ ] Step 8: Add `embedding`, `vector_store` and `observability` blocks to `configs/legalbench.yaml` and `configs/wikipedia.yaml`, using index `ragpipe`.
-- [ ] Step 9: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: embed_index node and ragpipe index command`.
+- [x] Step 3: Run the three files. Expected: the new tests fail.
+- [x] Step 4: Implement the graph. `IndexingError` becomes an `index_failed` error. Other exceptions propagate after `RetryPolicy(max_attempts=3)`.
+- [x] Step 5: Implement the CLI. Create the `run_id` in `_execute`, print it before the pipeline starts and pass it to `run_pipeline`; today a crashed run never shows it. Pass `approve` (a yes/no prompt, default no) only when stdin is a terminal. Also add `check_index_ready` before the pipeline starts, `output_lock` around it, and `pretty_exceptions_show_locals=False` on the Typer app.
+- [x] Step 6: Implement the agent check: `_check` rejects any stage outside `STAGES`, including stages of a stored run.
+- [x] Step 7: Document `.env` setup, `ragpipe index`, namespaces, the approval pause, `allow_shrink` (for unattended runs) and exit code 3 in the README.
+- [x] Step 8: Add `embedding`, `vector_store` and `observability` blocks to `configs/legalbench.yaml` and `configs/wikipedia.yaml`, using index `ragpipe`.
+- [x] Step 9: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: embed_index node and ragpipe index command`.
 - [ ] Step 10: Live check, which needs the user's key in `.env`:
   - `ragpipe index -c configs/legalbench.yaml` reports `index_added: 1224` with the current data.
   - The same command again reports 0 added and 0 deleted.

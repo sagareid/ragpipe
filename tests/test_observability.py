@@ -13,6 +13,7 @@ from langchain_core.documents import Document
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableLambda
+from test_graph import index_backend, index_cfg  # noqa: F401  (index_backend is a fixture)
 from typer.testing import CliRunner
 
 from ragpipe import observability
@@ -364,3 +365,37 @@ def test_cli_loads_dotenv_without_overriding(tmp_path, corpus, monkeypatch, fake
     assert os.environ["LANGFUSE_PUBLIC_KEY"] == "pk-from-environment"
     assert os.environ["LANGFUSE_SECRET_KEY"] == "sk-from-file-000"
     assert fake_langfuse.clients
+
+
+def test_approval_pause_is_not_an_error(tmp_path, real_langfuse, index_backend):
+    from ragpipe.graph.builder import run_pipeline
+
+    run_pipeline(index_cfg(tmp_path, 10), ["ingest", "chunk", "index"])
+    cfg = index_cfg(tmp_path, 3).model_copy(update={"observability": traced_config().observability})
+    with tracing(cfg, "ragpipe index", ["cli", "index"]) as tracer:
+        out = run_pipeline(cfg, ["ingest", "chunk", "index"], callbacks=tracer.callbacks,
+                           approve=lambda pause: True)
+    assert out["counts"]["index_deleted"] == 7
+    spans = real_langfuse.spans.get_finished_spans()
+    assert {"approve_index", "embed_index"} <= {span.name for span in spans}
+    assert not [s.name for s in spans if s.attributes.get("langfuse.observation.level") == "ERROR"
+                or s.status.status_code.name == "ERROR"]
+
+
+def test_index_command_traced(tmp_path, keys, fake_langfuse, index_backend, monkeypatch):
+    from ragpipe.graph.builder import run_pipeline
+    from ragpipe.indexing import stores
+
+    monkeypatch.setattr(stores, "_PACKAGES", {"pinecone": []})
+    cfg = index_cfg(tmp_path, 3)
+    run_pipeline(cfg, ["ingest", "chunk"])
+    path = tmp_path / "i.yaml"
+    path.write_text(f"output_dir: '{cfg.output_dir}'\nobservability: {{}}\n"
+                    "embedding: {provider: huggingface, model: test/fake}\n"
+                    "vector_store: {provider: pinecone}\n")
+    result = runner.invoke(app, ["index", "-c", str(path)])
+    assert result.exit_code == 0, result.output
+    [handler] = fake_langfuse.handlers
+    assert "embed_index" in handler.chains
+    assert handler.roots[0]["run_id"] in result.output
+    assert fake_langfuse.clients[0].flushes == 1
