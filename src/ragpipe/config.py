@@ -154,6 +154,37 @@ class VectorStoreConfig(_Model):
         return self
 
 
+class RerankConfig(_Model):
+    model: str = "cross-encoder/ms-marco-MiniLM-L6-v2"
+    device: Literal["auto", "cuda", "cpu"] = "cpu"
+    batch_size: int = Field(32, ge=1)
+
+
+class RetrievalConfig(_Model):
+    k: int = Field(20, ge=1)  # chunks searched
+    max_sources: int = Field(5, ge=1)  # passages kept
+    filter: dict[str, str] = {}  # metadata every chunk must match
+    mode: Literal["dense", "hybrid"] = "dense"  # hybrid adds BM25 keyword search
+    rerank: RerankConfig | None = None
+
+
+class LLMConfig(_Model):
+    model: str = Field(min_length=1)  # no default: the user picks the Gemini model
+    temperature: float = Field(0.1, ge=0, le=2)
+    max_output_tokens: int = Field(4096, ge=1)  # newer models count thinking in it
+    thinking_level: Literal["low", "medium", "high"] | None = None  # None: not sent
+    max_retries: int = Field(5, ge=0)  # after 429, 5xx and network errors
+    daily_request_cap: int = Field(300, ge=0)  # requests sent per UTC day, retries included
+
+
+class EvaluationConfig(_Model):
+    benchmarks: list[Path] = Field(min_length=1)  # LegalBench-RAG JSON files
+    corpus_root: Path  # the folder their file_path values start from
+    answer_sample: int = Field(50, ge=1)
+    seed: int = 7
+    judge_model: str | None = None
+
+
 class Config(_Model):
     ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
     crawling: CrawlingConfig = Field(default_factory=CrawlingConfig)
@@ -162,6 +193,9 @@ class Config(_Model):
     observability: ObservabilityConfig | None = None
     embedding: EmbeddingConfig | None = None
     vector_store: VectorStoreConfig | None = None
+    retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
+    evaluation: EvaluationConfig | None = None
+    llm: LLMConfig | None = None
 
     @model_validator(mode="after")
     def _index_blocks(self) -> "Config":

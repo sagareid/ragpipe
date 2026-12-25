@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from ragpipe.config import load_config, apply_overrides, SmallToBigParams, RecursiveParams
+from ragpipe.config import Config, load_config, apply_overrides, SmallToBigParams, RecursiveParams
 
 
 def write(tmp_path, text):
@@ -156,3 +156,53 @@ def test_loading_index_config_imports_no_index_packages(tmp_path):
 def test_embedding_sizes_must_be_positive(tmp_path, key, value):
     with pytest.raises(ValidationError, match=rf"embedding\.{key}"):
         load_config(write(tmp_path, INDEX_BLOCKS), overrides=[f"embedding.{key}={value}"])
+
+
+def test_retrieval_defaults(tmp_path):
+    for text in ("{}", "retrieval: {}"):
+        r = load_config(write(tmp_path, text)).retrieval
+        assert (r.k, r.max_sources, r.filter) == (20, 5, {})
+
+
+def test_retrieval_settings(tmp_path):
+    p = write(tmp_path, "retrieval: {k: 8, max_sources: 2}")
+    r = load_config(p, overrides=["retrieval.filter={source_type: txt}"]).retrieval
+    assert (r.k, r.max_sources, r.filter) == (8, 2, {"source_type": "txt"})
+
+
+@pytest.mark.parametrize("block", ["{k: 0}", "{max_sources: 0}", "{filter: {a: [1]}}", "{top: 3}"])
+def test_bad_retrieval(tmp_path, block):
+    with pytest.raises(ValidationError, match="retrieval"):
+        load_config(write(tmp_path, f"retrieval: {block}"))
+
+
+def test_evaluation_off_by_default(tmp_path):
+    assert load_config(write(tmp_path, "{}")).evaluation is None
+
+
+def test_evaluation_defaults(tmp_path):
+    p = write(tmp_path, "evaluation: {benchmarks: [no/such.json], corpus_root: no/such}")
+    e = load_config(p).evaluation  # loading opens neither path
+    assert (e.answer_sample, e.seed, e.judge_model) == (50, 7, None)
+    assert [str(b) for b in e.benchmarks] == ["no/such.json"]
+
+
+@pytest.mark.parametrize("block", [
+    "{corpus_root: c}", "{benchmarks: [], corpus_root: c}", "{benchmarks: [a.json]}",
+    "{benchmarks: [a.json], corpus_root: c, answer_sample: 0}",
+    "{benchmarks: [a.json], corpus_root: c, typo: 1}",
+])
+def test_bad_evaluation(tmp_path, block):
+    with pytest.raises(ValidationError, match="evaluation"):
+        load_config(write(tmp_path, f"evaluation: {block}"))
+
+
+def test_retrieval_modes():
+    cfg = Config.model_validate({"retrieval": {}})
+    assert (cfg.retrieval.mode, cfg.retrieval.rerank) == ("dense", None)
+    cfg = Config.model_validate({"retrieval": {"mode": "hybrid", "rerank": {}}})
+    assert cfg.retrieval.rerank.model == "cross-encoder/ms-marco-MiniLM-L6-v2"
+    for bad in ({"mode": "keyword"}, {"rerank": {"device": "tpu"}},
+                {"rerank": {"batch_size": 0}}, {"rerank": {"models": "x"}}):
+        with pytest.raises(ValidationError):
+            Config.model_validate({"retrieval": bad})

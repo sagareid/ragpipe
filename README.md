@@ -22,6 +22,10 @@ Put PDF, DOCX, Markdown, TXT or HTML files in `corpus/`, then:
 .venv/bin/ragpipe crawl  -c configs/simple.yaml         # web only (set crawling.seeds or sitemaps)
 .venv/bin/ragpipe chunk  -c configs/small_to_big.yaml   # re-chunk without re-reading sources
 .venv/bin/ragpipe index  -c configs/legalbench.yaml     # sync chunks.jsonl to the index (see Indexing)
+.venv/bin/ragpipe search "What data is collected?" -c configs/legalbench.yaml   # see Search
+.venv/bin/ragpipe eval retrieval -c configs/legalbench.yaml   # see Retrieval evaluation
+.venv/bin/ragpipe ask "What data is collected?" -c configs/legalbench.yaml   # see Answers
+.venv/bin/ragpipe eval answers -c configs/legalbench.yaml   # see Answer evaluation
 ```
 
 Options:
@@ -42,6 +46,7 @@ Options:
 | `checkpoints.sqlite` | LangGraph run checkpoints |
 | `record_manager.db` | what this folder has stored in the index |
 | `chroma/` | the local index, with `vector_store.provider: chroma` |
+| `eval/` | evaluation reports |
 
 Exit codes: `0` ok (problems with single files or pages are printed as warnings), `1` chunk
 validation failed, a whole source produced nothing (its previous output is kept), or the
@@ -102,6 +107,296 @@ ones. A copy is refused while the original still has its records, because indexi
 delete the original's vectors. To index the copy, delete `record_manager.db` in the copy and
 run again; that run only adds vectors. With Chroma, delete the copied `chroma` folder too, or
 the copy's index keeps the original's entries beside its own.
+
+## Search
+
+`ragpipe search QUESTION -c CONFIG` prints the passages in the index that best match the
+question, each with its title, source, score (higher is better) and a short preview. It needs
+the same blocks, packages and key as indexing, and takes `--set` and `--strategy` too; the
+strategy picks the namespace. It only reads the index: run `ragpipe index` first. (With
+Chroma, its own library still updates internal bookkeeping in `output_dir/chroma`.)
+
+```yaml
+retrieval:           # optional; these are the defaults
+  k: 20              # chunks searched
+  max_sources: 5     # passages shown
+  filter: {}         # metadata every chunk must match, e.g. {source_type: txt}
+  mode: dense        # or hybrid
+  rerank: null       # off; {} turns it on with the defaults below
+  # rerank:
+  #   model: cross-encoder/ms-marco-MiniLM-L6-v2
+  #   device: cpu    # or cuda, or auto (CUDA when available)
+  #   batch_size: 32
+```
+
+With `small_to_big`, the matching children are replaced by their parent, scored by its best
+child. The dense search covers the whole namespace, including what other output folders
+stored in it. `search` is not traced (`ask` is).
+
+### Hybrid search and reranking
+
+`--search dense|hybrid` and `--rerank` / `--no-rerank` override the config, on `search` and
+on `eval retrieval`. Leaving them out keeps the config's value.
+
+- **`dense`** finds chunks with a similar meaning.
+- **`hybrid`** also runs a BM25 keyword search, which helps with exact names and terms such as
+  "CopAcc", and merges the two rankings with reciprocal rank fusion. A keyword match shares
+  at least one word or number with the question. The keyword index is built in memory from
+  `chunks.jsonl` (and `parents.jsonl`) in `output_dir`, so unlike dense search it covers only
+  that folder's chunks. Those files must hold the chunking strategy being searched, or the
+  command stops with exit code 2. Run `ragpipe index` after `ragpipe chunk`, so that both
+  searches see the same chunks. It needs `rank-bm25`, from the `index` extra.
+- **Reranking** reads the question together with each candidate chunk and reorders them. It
+  scores the small matching chunk, before children are replaced by their parent, and
+  `max_sources` is applied afterwards. It works with either mode. The model is downloaded on
+  first use. Text over the model's length limit is cut off, with one warning. If the GPU runs
+  out of memory, reranking continues on the CPU.
+
+With `hybrid`, the dense and keyword searches each return up to `k` chunks, and fusion keeps
+the best `k` of them. The reranker therefore sees at most `k` candidates (20 by default) in
+both modes.
+
+The first line of `search` output says which score is shown. Only similarities are
+similarities; do not compare the other two with them.
+
+| Setup | Score shown |
+|---|---|
+| dense, no reranking | cosine similarity |
+| hybrid, no reranking | reciprocal rank fusion: the sum of `1 / (60 + rank)` over both rankings |
+| either, with reranking | the reranker's own score, which can be negative |
+
+## Answers
+
+`ragpipe ask QUESTION -c CONFIG` searches as `search` does, sends the passages to Gemini and
+prints an answer with numbered citations. It takes `--set`, `--strategy`,
+`--search dense|hybrid` and `--rerank` / `--no-rerank`.
+
+**The question and the retrieved passages are sent to Google**, with each passage's title and
+either its web address or, for a local file, its file name without the folders. The command
+still prints the full path. Do not use it on documents that may not leave your machine.
+
+1. Install the extra: `.venv/bin/pip install -e '.[index,rag]'`.
+2. Create a key in [Google AI Studio](https://aistudio.google.com) and add it to `.env` as
+   `GOOGLE_API_KEY=...`. Only this variable is read.
+3. Pick a current Flash-class model from the
+   [model list](https://ai.google.dev/gemini-api/docs/models) and add an `llm` block to your
+   config. There is no default model, and the configs in this repo have no `llm` block.
+
+```yaml
+llm:
+  model: <a-gemini-model-name>   # required
+  temperature: 0.1               # these are the defaults
+  max_output_tokens: 4096
+  thinking_level: null           # or low, medium or high; null sends no thinking setting
+  max_retries: 5                 # after a 429, a 5xx or a network error, waiting 1, 2, 4... s
+  daily_request_cap: 300
+```
+
+Or add it for one run: `--set llm.model=<a-gemini-model-name>`.
+
+```bash
+.venv/bin/ragpipe ask "What data is collected?" -c configs/legalbench.yaml \
+    --set llm.model=<a-gemini-model-name>
+```
+
+**Citations.** `[n]` in the answer is the n-th passage given to the model, and the list below
+the answer shows the cited ones in the order first cited. A number that was not given is
+removed from the answer. An answer with no valid citation is followed by a note saying so. A
+citation shows which passage the model named, not that the passage supports the claim.
+
+**No answer.** The reply `not in the sources` means the passages do not hold the answer. If the
+search finds no passages, nothing is sent. If Gemini fails, blocks the prompt or the answer,
+or sends an empty, cut-off or malformed response, the command prints why and exits 1. Some
+models count their thinking towards `max_output_tokens`; raise it if answers are cut off, or
+set a lower `thinking_level`. Not every model accepts `thinking_level`; leave it out if yours
+refuses it.
+
+**Daily cap.** Every request sent counts towards `daily_request_cap`, retries and failed
+requests included. The day runs from 00:00 to 00:00 UTC, which is not when Google's own
+quotas reset. Requests are listed in `{output_dir}/usage.jsonl` with the time, model and
+token counts (`null` when unknown), and nothing else. The cap is per output folder, so
+configs with different `output_dir`s count separately, and deleting the file resets it. It
+limits requests, not money.
+
+The answer is printed once complete, not streamed, so that the citations can be checked
+first. With an `observability` block, the search, reranking and Gemini call appear in one
+Langfuse trace. Agents cannot ask questions.
+
+## Retrieval evaluation
+
+`ragpipe eval retrieval -c CONFIG` searches the index with labelled questions and scores the
+passages it returns. No LLM is used. It needs what search needs, plus an `evaluation` block
+and the LegalBench-RAG data in `corpus/`:
+
+```yaml
+evaluation:
+  benchmarks:
+    - ./corpus/legalbenchrag/data/benchmarks/privacy_qa.json
+    - ./corpus/legalbenchrag/data/benchmarks/contractnli.json
+  corpus_root: ./corpus/legalbenchrag/data/corpus
+  seed: 7            # optional; picks the questions for --limit
+```
+
+`configs/legalbench.yaml` has this block, for 1,171 questions. Ingest, chunk and index first
+(`ragpipe run -c configs/legalbench.yaml`). The command takes `--set` and `--strategy`, as
+`search` does, and `--limit N`, which scores a sample of N questions taken from the
+benchmarks in turn. The same N and seed give the same questions, so two chunking strategies
+can be compared on them. To evaluate the other strategy, index it first, into its own folder
+so that the `small_to_big` chunks stay intact:
+
+```bash
+.venv/bin/ragpipe run -c configs/legalbench.yaml --strategy recursive \
+    --set chunking.params.chunk_size=400 --set output_dir=./data/legalbench_recursive
+```
+
+Evaluate it with the same three options (`--strategy` and both `--set`), so that the report
+records the chunking that was really indexed.
+
+Each labelled passage is found again in the cleaned text of `documents.jsonl`, and a file
+left out as a duplicate is scored against the copy that was kept. A question with a passage
+that cannot be found is skipped, never scored as zero; the command prints how many were
+skipped and why.
+
+Scores are between 0 and 1, averaged over questions, overall and for each benchmark:
+
+| Score | Meaning |
+|---|---|
+| `recall` | share of the labelled characters that are in the retrieved passages |
+| `precision` | share of the retrieved characters that are labelled |
+| `hit` | share of questions where any retrieved passage overlaps a labelled one |
+| `mrr` | 1 divided by the rank of the first passage that overlaps a labelled one, or 0 |
+
+Overlapping passages are merged first, so no character counts twice. `retrieval.k` and
+`retrieval.max_sources` change how much is retrieved, and with it recall and precision, so
+compare runs that use the same values.
+
+To compare search setups, run the same questions with `--search dense|hybrid` and
+`--rerank` / `--no-rerank`. The report records `search_mode`, `reranker` (the model, or null)
+and `median_seconds_per_question`, which leaves out model loading and the waits between
+network retries.
+
+Reports go to `{output_dir}/eval/retrieval-<timestamp>.json`, with every question's scores,
+the skipped questions and the settings used. The chunking settings are the config's, so do
+not change them between indexing and evaluating. If the search fails partway (after retries
+for network errors), or the index does not match `documents.jsonl`, the command stops and
+writes no report. Agents cannot run evaluation.
+
+Measured results will be added here after the first full run.
+
+## Answer evaluation
+
+`ragpipe eval answers -c CONFIG` answers labelled questions as `ask` does, and grades each
+answer with code checks and a second Gemini call, the judge. It needs what `ask` and
+`eval retrieval` need. It costs Gemini requests and runs only when you start it: indexing and
+index updates never evaluate, and agents cannot.
+
+```bash
+.venv/bin/pip install -e '.[index,rag,observability]'
+MODEL=<a-gemini-model-name>
+.venv/bin/ragpipe eval answers -c configs/legalbench.yaml --set llm.model=$MODEL --limit 3
+.venv/bin/ragpipe eval answers -c configs/legalbench.yaml --set llm.model=$MODEL \
+    --search dense --no-rerank --name dense
+.venv/bin/ragpipe eval answers -c configs/legalbench.yaml --set llm.model=$MODEL \
+    --search hybrid --rerank --name hybrid-rerank
+```
+
+It takes `--set`, `--strategy`, `--search` and `--rerank` / `--no-rerank` as `ask` does, plus:
+
+| Option | Meaning |
+|---|---|
+| `--limit N` | evaluate N questions instead of `evaluation.answer_sample` (50) |
+| `--name RUN` | name the run; without it each run gets a new name. Reusing a name puts both runs into one Langfuse experiment |
+| `--min-faithful X` | exit 1 if the average `faithful` is below X (0 to 1) |
+| `--min-correct X` | exit 1 if the average `correctness` is below X (0 to 2) |
+
+The questions are a fixed sample, taken from the benchmarks in turn and picked by
+`evaluation.seed`, so runs with the same sample size and seed ask the same questions. No
+question is asked twice. The sample is not the one `eval retrieval --limit` takes.
+
+| Score | From | Meaning |
+|---|---|---|
+| `recall`, `precision`, `hit`, `mrr` | code | as in retrieval evaluation, for the passages this answer got |
+| `cited` | code | the answer has at least one valid citation |
+| `citation_hits_gold` | code | a cited passage overlaps a labelled one |
+| `refused` | code | the answer was `not in the sources` |
+| `faithful` | judge | every claim is supported by the retrieved passages |
+| `correctness` | judge | 0 wrong, 1 partly, 2 fully matches the labelled passages |
+
+A **refusal is not judged**: every question has a labelled answer, so it scores
+`correctness` 0. It makes no claims, so `faithful` has no value for it and it is left out of
+that average. Every average is shown with the number of questions it covers, and is `null` in
+the report when that is none. A threshold with nothing to compare fails.
+
+**Failed questions** (Gemini or the index unreachable, a blocked or cut-off reply, a verdict
+that is malformed twice) are listed with the reason, left out of every average, never scored
+0, and make the command exit 1. Read an average together with its count.
+
+**Daily cap.** A question takes two requests, the answer and the verdict (a refusal only the
+first), and both count towards `llm.daily_request_cap`, retries too. A run is refused before
+it starts (exit 2) if two requests per question are more than remain today. If the cap is reached anyway (because of retries), or
+three questions in a row get no reply from Gemini or the index, or you press Ctrl+C, the run
+stops, saves what was finished and exits 1. Two questions are answered at once, but searched
+one at a time.
+
+**The judge** is `evaluation.judge_model`, or `llm.model` when that is not set. `llm`'s other
+settings, `thinking_level` included, apply to it too. It gets the question, the answer, the
+passages and the labelled text, and nothing about the search setup. Its limits: it is also
+Gemini and may be lenient towards Gemini's answers; it can be wrong or be swayed by the text
+it grades; it judges correctness only against the labelled passages, which may not be the
+only right answer. Compare runs with each other rather than reading a score as absolute.
+
+**Results.** Every run writes `{output_dir}/eval/answers-<timestamp>.json` with each
+question's answer, passages, labelled text, scores, verdict with its reason, error and
+Langfuse trace id (or `null`), and the run's settings and git commit. It holds document text
+and local paths, and no keys.
+
+**In Langfuse.** With an `observability` block and keys, the run is also an experiment:
+the questions go into the dataset `ragpipe-legalbench` (the same item ids every time), each
+question has one trace with its scores, and the run has the averages. Open the dataset's
+experiments, or the address the command prints, and select two runs to compare them. The free
+plan shows 30 days; the local report stays. With `capture_content: false`, no dataset is
+uploaded and the judge's reasons are not sent. If Langfuse cannot be reached, the run goes on
+without it.
+
+## Reviewing the judge
+
+`ragpipe eval review REPORT` shows you answers the judge graded, asks for your own `faithful`
+(y/n) and `correctness` (0/1/2) with an optional note, and reports how often the two of you
+agree. `REPORT` is an `answers-*.json` file from `eval answers`. It needs a terminal (else
+exit 2), no config, and makes no Gemini call.
+
+```bash
+.venv/bin/ragpipe eval review data/legalbench/eval/answers-<timestamp>.json -n 10
+```
+
+You see the question, the answer, its passages (the cited ones first) and the labelled text.
+The judge's verdict, reason and scores are never shown for an item; you see only the overall
+agreement, after your reviews are saved. Refused and failed answers have no verdict and are
+left out.
+
+**Sample.** `-n` (default 10) is the size of the sample, answers already reviewed included: the
+first n of an order fixed by the run's `evaluation.seed`, from each benchmark in turn. After 4
+of 10, running again asks the other 6; after all 10, `-n 20` asks 10 more. A review cannot be
+changed or counted twice; to start over, delete the reviews file.
+
+**Saved** beside the report, `answers-x.json` in `answers-x.reviews.jsonl`, each one before the
+next is shown, so Ctrl+C, Ctrl+D or closing the terminal loses none. A half-written last line
+is removed on the next run. Reviews belong to the exact report: if the file holds reviews of a
+report with other content, an unknown item or a damaged line, the command exits 2 and leaves
+it as it is. Keys from your environment are masked in notes.
+
+**Agreement** is the share of all saved reviews where the judge gave the same value, shown with
+`n`. Few reviews are only a rough signal. Below 80%, revise the judge prompt and evaluate again
+before trusting its scores.
+
+**Langfuse.** The command takes the `observability` settings from the report, which records
+those of its run. If the run was traced, each item with a trace id gets the scores
+`human_faithful` and `human_correctness` there when you finish or stop. It needs the
+`observability` extra and the keys, from `.env` or the environment. The note goes with them
+only if that run had `capture_content: true`; reports made before this setting was recorded
+send scores without notes, in the `development` environment. If Langfuse cannot be reached you
+get one warning and keep your reviews. Run the command again to send them: every run sends all
+saved scores, with fixed ids and times, so none is duplicated.
 
 ## Tracing with Langfuse (optional)
 

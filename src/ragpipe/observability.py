@@ -59,7 +59,7 @@ def _warn(message: str, *args: Any) -> None:
 
 def scrub(text: str) -> str:
     for name in SECRET_VARS:
-        value = os.environ.get(name, "")
+        value = os.environ.get(name, "").strip()  # keys are used without the spaces around them
         if len(value) >= 8:
             text = text.replace(value, MASKED)
     return text
