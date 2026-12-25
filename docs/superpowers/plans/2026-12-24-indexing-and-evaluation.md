@@ -196,7 +196,7 @@ This comes first so that every later stage is traced from its first run.
 
 A new index is tagged with `embedding_model` (`/` replaced by `_`) and a random `generation`. `record_namespace` is `pinecone/{index}/{generation}/{namespace}`, so a recreated index never matches old records.
 
-- [ ] Step 1: Write failing tests with a fake `pc` that records calls:
+- [x] Step 1: Write failing tests with a fake `pc` that records calls:
   - `test_creates_index`: serverless, `aws`, `us-east-1`, `cosine`, dimension 1024, both tags.
   - `test_existing_index_reused`: no create call, and the same generation is returned.
   - `test_other_model_or_dimension_rejected`: the message says to use a new `vector_store.index`.
@@ -204,10 +204,10 @@ A new index is tagged with `embedding_model` (`/` replaced by `_`) and a random 
   - `test_missing_key`: "PINECONE_API_KEY is not set (add it to .env)".
   - `test_missing_package`: the message names `pip install -e '.[index]'`.
   - `test_chroma_namespaces_separate`: uses `pytest.importorskip("langchain_chroma")`.
-- [ ] Step 2: Run the file. Expected: it fails.
-- [ ] Step 3: Implement. Get the dimension by embedding a probe string. Chroma uses collection `{index}-{namespace}` in `{output_dir}/chroma` and keeps its generation in a file there.
+- [x] Step 2: Run the file. Expected: it fails.
+- [x] Step 3: Implement. Get the dimension by embedding a probe string. Chroma uses collection `{index}-{namespace}` in `{output_dir}/chroma` and keeps its generation in a file there.
 - [ ] Step 4: Run the file, expect a pass. Add `test_pinecone_roundtrip` (network), which creates and deletes its own `ragpipe-test-<random>` index.
-- [ ] Step 5: Commit `feat: pinecone and chroma vector stores`.
+- [x] Step 5: Commit `feat: pinecone and chroma vector stores`.
 
 ### Task 4: Incremental sync
 
