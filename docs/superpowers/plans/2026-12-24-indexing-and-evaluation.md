@@ -121,9 +121,9 @@ This comes first so that every later stage is traced from its first run.
 - `Tracer.callbacks: list`, empty when tracing is off, and `Tracer.client`, the Langfuse client or `None`
 - `run_pipeline(..., callbacks: Sequence = ())`
 
-- [ ] Step 1: Create the branch and copy this plan into `docs/`.
-- [ ] Step 2: Install with `.venv/bin/pip install -e '.[dev,tokens,observability]'`. Confirm the names the Langfuse docs give: `from langfuse import get_client`, `from langfuse.langchain import CallbackHandler`, `client.flush()`.
-- [ ] Step 3: Write failing tests with a fake client:
+- [x] Step 1: Create the branch and copy this plan into `docs/`.
+- [x] Step 2: Install with `.venv/bin/pip install -e '.[dev,tokens,observability]'`. Confirm the names the Langfuse docs give: `from langfuse import get_client`, `from langfuse.langchain import CallbackHandler`, `client.flush()`.
+- [x] Step 3: Write failing tests with a fake client:
   - `test_off_without_config`: Langfuse is not even imported.
   - `test_missing_keys_warn_once`: the run continues.
   - `test_flush_after_error`
@@ -131,8 +131,8 @@ This comes first so that every later stage is traced from its first run.
   - `test_capture_content_off`: question, passage and answer text are masked. Model, tokens, timing and scores remain.
   - `test_secrets_never_in_trace`: fake key values appear in no recorded payload.
   - `test_pipeline_run_traced`: `ragpipe run` passes the callbacks to the graph, and the trace carries the `run_id`.
-- [ ] Step 4: Run the file, expect a fail. Implement. Call `load_dotenv(override=False)` in the CLI. Only the CLI turns tracing on, so agent calls stay untraced.
-- [ ] Step 5: README: create a free Langfuse project, add its three variables to `.env`, and what data is sent.
+- [x] Step 4: Run the file, expect a fail. Implement. Call `load_dotenv(override=False)` in the CLI. Only the CLI turns tracing on, so agent calls stay untraced.
+- [x] Step 5: README: create a free Langfuse project, add its three variables to `.env`, and what data is sent.
 - [ ] Step 6: Run `.venv/bin/pytest -q`, expect a pass. With the user's keys, run `configs/legalbench.yaml` with an `observability` block and check that each graph node appears in Langfuse. Commit `feat: langfuse tracing`.
 
 ### Task 1: Config and dependencies

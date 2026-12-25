@@ -117,11 +117,18 @@ class ChunkingConfig(_Model):
         return self
 
 
+class ObservabilityConfig(_Model):
+    provider: Literal["langfuse"] = "langfuse"
+    environment: str = "development"
+    capture_content: bool = True
+
+
 class Config(_Model):
     ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
     crawling: CrawlingConfig = Field(default_factory=CrawlingConfig)
     chunking: ChunkingConfig = Field(default_factory=ChunkingConfig)
     output_dir: Path = Path("data")
+    observability: ObservabilityConfig | None = None
 
 
 def apply_overrides(data: dict, overrides: Sequence[str]) -> dict:

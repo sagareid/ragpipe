@@ -41,13 +41,15 @@ def build_ingestion_graph(checkpointer: BaseCheckpointSaver | None = None):
 
 
 def run_pipeline(config: Config, stages: Sequence[str], run_id: str | None = None,
-                 resume: bool = False) -> dict:
+                 resume: bool = False, callbacks: Sequence = ()) -> dict:
     out = Path(config.output_dir)
     out.mkdir(parents=True, exist_ok=True)
     run_id = run_id or uuid4().hex
     with SqliteSaver.from_conn_string(str(out / "checkpoints.sqlite")) as saver:
         graph = build_ingestion_graph(saver)
         run_cfg = {"configurable": {"thread_id": run_id}}
+        if callbacks:
+            run_cfg |= {"callbacks": list(callbacks), "metadata": {"run_id": run_id}}
         if resume and not graph.get_state(run_cfg).values:
             raise ValueError(f"no run with id {run_id!r} in {out / 'checkpoints.sqlite'}")
         initial = None if resume else {

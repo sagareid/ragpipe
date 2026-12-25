@@ -43,6 +43,42 @@ Exit codes: `0` ok (problems with single files or pages are printed as warnings)
 validation failed or a whole source produced nothing (its previous output is kept),
 `2` bad config or nothing to chunk yet.
 
+## Tracing with Langfuse (optional)
+
+Command-line runs can be traced in [Langfuse](https://langfuse.com), one step per graph node.
+
+1. Create a free project at <https://cloud.langfuse.com>.
+2. Add its three variables to `.env` (gitignored) in the folder you run `ragpipe` from, or
+   export them. Exported variables win over `.env`.
+
+   ```
+   LANGFUSE_PUBLIC_KEY=...
+   LANGFUSE_SECRET_KEY=...
+   LANGFUSE_BASE_URL=...   # the region URL shown with the keys
+   ```
+
+3. Install the extra and add the block to your config:
+
+   ```bash
+   .venv/bin/pip install -e '.[observability]'
+   ```
+
+   ```yaml
+   observability:
+     environment: development   # default
+     capture_content: true      # default
+   ```
+
+**What is sent:** each step's inputs and outputs (config, file paths, counts, warnings, and
+for model calls the question, retrieved text and answer), the `run_id`, the model, token
+counts, timings, scores and error messages. With `capture_content: false`, text in inputs,
+outputs, step metadata and error messages is replaced by `[masked]`; use this before
+indexing private documents. The values of `LANGFUSE_SECRET_KEY`, `PINECONE_API_KEY` and
+`GOOGLE_API_KEY` are removed from traces either way.
+
+Tracing never fails a run: with missing keys or Langfuse unreachable you get one warning.
+Agent calls (below) are never traced. Without the block, `langfuse` is not loaded.
+
 ## Chunking strategies
 
 - `recursive` (simple): `RecursiveCharacterTextSplitter`; `chunk_size`, `chunk_overlap`,
