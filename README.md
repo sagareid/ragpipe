@@ -171,7 +171,8 @@ prints an answer with numbered citations. It takes `--set`, `--strategy`,
 `--search dense|hybrid` and `--rerank` / `--no-rerank`.
 
 **The question and the retrieved passages are sent to Google**, with each passage's title and
-path or URL. Do not use it on documents that may not leave your machine.
+either its web address or, for a local file, its file name without the folders. The command
+still prints the full path. Do not use it on documents that may not leave your machine.
 
 1. Install the extra: `.venv/bin/pip install -e '.[index,rag]'`.
 2. Create a key in [Google AI Studio](https://aistudio.google.com) and add it to `.env` as
@@ -184,7 +185,8 @@ path or URL. Do not use it on documents that may not leave your machine.
 llm:
   model: <a-gemini-model-name>   # required
   temperature: 0.1               # these are the defaults
-  max_output_tokens: 1024
+  max_output_tokens: 4096
+  thinking_level: null           # or low, medium or high; null sends no thinking setting
   max_retries: 5                 # after a 429, a 5xx or a network error, waiting 1, 2, 4... s
   daily_request_cap: 300
 ```
@@ -204,7 +206,9 @@ citation shows which passage the model named, not that the passage supports the 
 **No answer.** The reply `not in the sources` means the passages do not hold the answer. If the
 search finds no passages, nothing is sent. If Gemini fails, blocks the prompt or the answer,
 or sends an empty, cut-off or malformed response, the command prints why and exits 1. Some
-models count their thinking towards `max_output_tokens`; raise it if answers are cut off.
+models count their thinking towards `max_output_tokens`; raise it if answers are cut off, or
+set a lower `thinking_level`. Not every model accepts `thinking_level`; leave it out if yours
+refuses it.
 
 **Daily cap.** Every request sent counts towards `daily_request_cap`, retries and failed
 requests included. The day runs from 00:00 to 00:00 UTC, which is not when Google's own

@@ -136,8 +136,8 @@ def data_block(human):
 
 def test_llm_config_defaults():
     assert LLMConfig(model="m").model_dump() == {
-        "model": "m", "temperature": 0.1, "max_output_tokens": 1024, "max_retries": 5,
-        "daily_request_cap": 300}
+        "model": "m", "temperature": 0.1, "max_output_tokens": 4096, "max_retries": 5,
+        "daily_request_cap": 300, "thinking_level": None}
     assert Config().llm is None
 
 
@@ -151,7 +151,7 @@ def test_sources_numbered_in_prompt(tmp_path):
     system, human = prompt_of(llm)
     nonce, block, after = data_block(human)
     assert [(item["n"], item["source"], item["text"]) for item in block] == [
-        (1, "docs/nda.txt", "passage number 1"),
+        (1, "nda.txt", "passage number 1"),
         (2, "https://en.wikipedia.org/wiki/NDA", "passage number 2")]
     assert "Question: what is the notice period?" in after
     for wanted in ("only", "[n]", "not in the sources", "data", "never", nonce):
@@ -175,6 +175,43 @@ def test_passage_cannot_close_or_fake_the_separation(tmp_path):
     # the marker is new for every request, so a document cannot have guessed it
     run(tmp_path, llm, [hostile])
     assert data_block(prompt_of(llm)[1])[0] != nonce
+
+
+@pytest.mark.parametrize("where,sent", [
+    ("/home/jane.doe/corpus/contracts/nda.txt", "nda.txt"),
+    ("corpus/contracts/nda.txt", "nda.txt"),
+    ("nda.txt", "nda.txt"),
+    ("https://example.org/a/b?c=1#d", "https://example.org/a/b?c=1#d"),
+    ("HTTP://example.org/a/b", "HTTP://example.org/a/b"),
+])
+def test_no_local_path_is_sent(where, sent):
+    found = source(1, where=where, title="Notice")
+    messages = build_messages("Why?", [found])
+    assert data_block(messages[1].content)[1][0]["source"] == sent
+    assert "jane.doe" not in str(messages) and found.source == where  # the caller keeps the path
+
+
+@pytest.mark.parametrize("level", ["low", "medium", "high"])
+def test_thinking_level_is_in_the_request(tmp_path, gemini, level):
+    llm, cfg = real(tmp_path, thinking_level=level)
+    answer_question("q", sources(), llm, cfg)
+    [request] = gemini.requests
+    thinking = json.loads(request.content)["generationConfig"]["thinkingConfig"]
+    # google-genai keeps the field names inside thinkingConfig as they are in Python
+    assert thinking == {"thinking_level": level.upper()}
+
+
+def test_no_thinking_level_sends_none(tmp_path, gemini):
+    llm, cfg = real(tmp_path)
+    answer_question("q", sources(), llm, cfg)
+    generation = json.loads(gemini.requests[0].content)["generationConfig"]
+    assert "thinkingConfig" not in generation and generation["maxOutputTokens"] == 4096
+
+
+@pytest.mark.parametrize("level", ["minimal", "none", "", 2])
+def test_unknown_thinking_level_is_refused(level):
+    with pytest.raises(ValueError, match="thinking_level"):
+        LLMConfig(model="m", thinking_level=level)
 
 
 def test_question_is_outside_the_data_block():

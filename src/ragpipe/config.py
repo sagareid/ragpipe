@@ -171,7 +171,8 @@ class RetrievalConfig(_Model):
 class LLMConfig(_Model):
     model: str = Field(min_length=1)  # no default: the user picks the Gemini model
     temperature: float = Field(0.1, ge=0, le=2)
-    max_output_tokens: int = Field(1024, ge=1)
+    max_output_tokens: int = Field(4096, ge=1)  # newer models count thinking in it
+    thinking_level: Literal["low", "medium", "high"] | None = None  # None: not sent
     max_retries: int = Field(5, ge=0)  # after 429, 5xx and network errors
     daily_request_cap: int = Field(300, ge=0)  # requests sent per UTC day, retries included
 
