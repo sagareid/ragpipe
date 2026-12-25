@@ -407,3 +407,94 @@ def test_chroma_end_to_end(tmp_path, monkeypatch):
     write(tmp_path, [a])
     assert check_shrink(cfg, tmp_path) is None
     assert not (tmp_path / "chroma").exists()
+
+
+# The records remember which output folder owns them
+
+
+def original_and_copy(tmp_path, backend, n=5):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    sync(a, numbered(n))
+    shutil.copytree(a, b)
+    return a, b
+
+
+def vectors(backend, namespace="recursive"):
+    return {key: item["text"] for key, item in backend.stores[namespace].store.items()}
+
+
+def test_copied_folder_is_refused_before_anything(tmp_path, backend):
+    a, b = original_and_copy(tmp_path, backend)
+    before = files(a), files(b), vectors(backend), backend.models_built, backend.opened
+    backend.log.clear()
+    for call in (lambda: run_indexing(config(b), b),
+                 lambda: run_indexing(config(b), b, approved_count=5),
+                 lambda: run_indexing(config(b, allow_shrink=True), b),
+                 lambda: check_shrink(config(b), b)):
+        with pytest.raises(IndexingError) as error:
+            call()
+        message = str(error.value)
+        assert str(a.resolve()) in message
+        assert f"delete {b.resolve() / 'record_manager.db'} and run again" in message
+    assert (files(a), files(b), vectors(backend), backend.models_built, backend.opened) == before
+    assert backend.log == []
+
+
+def test_copied_folder_following_the_advice_only_adds(tmp_path, backend):
+    a, b = original_and_copy(tmp_path, backend)
+    originals = vectors(backend)
+    (b / "record_manager.db").unlink()
+    assert check_shrink(config(b), b) is None
+    assert sync(b, numbered(5)) == IndexResult(5, 0, 0, "recursive")
+    assert originals.items() <= vectors(backend).items() and len(vectors(backend)) == 10
+    assert sync(a, numbered(5)) == IndexResult(0, 5, 0, "recursive")
+    # and the copy now owns only its own vectors
+    assert sync(b, numbered(3)).deleted == 2
+    assert originals.items() <= vectors(backend).items()
+
+
+def test_moved_folder_takes_over(tmp_path, backend):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    sync(a, numbered(10))
+    old = set(vectors(backend))
+    shutil.move(a, b)
+    before = files(b), backend.models_built, backend.opened
+    assert check_shrink(config(b), b) is None
+    write(b, numbered(4))
+    before = files(b), backend.models_built, backend.opened
+    assert check_shrink(config(b), b) == Shrink(10, 4, "recursive")
+    assert (files(b), backend.models_built, backend.opened) == before
+
+    assert sync(b, numbered(10)) == IndexResult(10, 0, 10, "recursive")
+    assert not old & set(vectors(backend)) and len(vectors(backend)) == 10
+    assert sync(b, numbered(10)) == IndexResult(0, 10, 0, "recursive")
+    # the new folder is now the owner, so a copy of it is refused
+    shutil.copytree(b, a)
+    with pytest.raises(IndexingError, match=str(b.resolve())):
+        run_indexing(config(a), a)
+
+
+def test_folder_moved_and_linked_back_is_not_a_copy(tmp_path, backend):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    sync(a, numbered(3))
+    shutil.move(a, b)
+    a.symlink_to(b)
+    assert sync(b, numbered(3)) == IndexResult(3, 0, 3, "recursive")
+
+
+def test_records_without_an_owner_keep_working(tmp_path, backend):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    sync(a, numbered(5))
+    with pipeline._records(a, pipeline._OWNER) as owners:  # as written before owners existed
+        owners.delete_keys(owners.list_keys())
+    write(a, numbered(5))
+    before = files(a)
+    assert check_shrink(config(a), a) is None and files(a) == before
+    assert sync(a, numbered(5)) == IndexResult(0, 5, 0, "recursive")
+    shutil.copytree(a, b)  # that run recorded the owner
+    with pytest.raises(IndexingError, match="record_manager.db"):
+        run_indexing(config(b), b)

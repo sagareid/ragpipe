@@ -3,6 +3,9 @@
 Only new or changed chunks are embedded, and vectors whose chunks are gone are deleted after
 every new one is stored. A run that would drop more than half of the recorded vectors is
 refused before the model is loaded or anything is written.
+
+The records remember which output folder owns them. A copy of that folder is refused: its
+records list the original's vectors, so syncing it would delete them. A moved folder takes over.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ RECORDS_FILE = "record_manager.db"
 BATCH_SIZE = 16
 DELETE_BATCH_SIZE = 1000  # Pinecone's limit on ids per delete
 _PENDING = "pending:"  # record namespace prefix for the sync that has started but not finished
+_OWNER = "owner"  # record namespace whose one key is the output folder these records belong to
 
 
 @dataclass
@@ -114,6 +118,41 @@ def _records(out_dir: Path, namespace: str) -> Iterator:
         records.engine.dispose()
 
 
+def _check_owner(out_dir: Path) -> None:
+    """Refuse a copied output folder. Reads only.
+
+    Records with no owner (written before owners were recorded) are accepted. So is a moved
+    folder: the original no longer has its records.
+    """
+    database = out_dir / RECORDS_FILE
+    if not database.exists():
+        return
+    from sqlalchemy import inspect
+
+    with _records(out_dir, _OWNER) as owners:
+        if not inspect(owners.engine).has_table("upsertion_record"):
+            return
+        recorded = owners.list_keys()
+    here = out_dir.resolve()
+    for owner in recorded:
+        original = Path(owner) / RECORDS_FILE
+        # samefile: a moved folder may be reachable through a link at its old path.
+        if owner != str(here) and original.exists() and not original.samefile(database):
+            raise IndexingError(
+                f"{here} is a copy of {owner}: its records list the vectors of that folder, and "
+                f"indexing the copy would delete them. To index the copy, delete "
+                f"{here / RECORDS_FILE} and run again; that run only adds vectors")
+
+
+def _take_ownership(out_dir: Path) -> None:
+    here = str(out_dir.resolve())
+    with _records(out_dir, _OWNER) as owners:
+        recorded = owners.list_keys()
+        if recorded != [here]:
+            owners.delete_keys(recorded)
+            owners.update([here])
+
+
 def _recorded(out_dir: Path, record_namespace: str, digest: str) -> int:
     """How many vectors the guard protects. Reads only; creates no file or table.
 
@@ -152,9 +191,12 @@ def check_shrink(cfg: Config, out_dir: Path) -> Shrink | None:
     """What ``run_indexing`` would refuse without an approval, or None.
 
     Also None when there is no index yet. Creates nothing and does not load the model.
+    Raises ``IndexingError`` for a copied output folder, as ``run_indexing`` does.
     """
     out_dir = Path(out_dir)
-    return _too_small(cfg, _load(cfg, out_dir), out_dir)
+    plan = _load(cfg, out_dir)
+    _check_owner(out_dir)
+    return _too_small(cfg, plan, out_dir)
 
 
 def run_indexing(cfg: Config, out_dir: Path, approved_count: int | None = None) -> IndexResult:
@@ -165,6 +207,7 @@ def run_indexing(cfg: Config, out_dir: Path, approved_count: int | None = None) 
     """
     out_dir = Path(out_dir)
     plan = _load(cfg, out_dir)
+    _check_owner(out_dir)
     if not plan.docs:
         raise IndexingError("there are no chunks to index, which would delete every vector; "
                             "refused, even with vector_store.allow_shrink")
@@ -181,6 +224,7 @@ def run_indexing(cfg: Config, out_dir: Path, approved_count: int | None = None) 
     with _records(out_dir, handle.record_namespace) as records, \
             _records(out_dir, _PENDING + handle.record_namespace) as pending:
         records.create_schema()
+        _take_ownership(out_dir)  # before the sync, so an interrupted one is still owned
         pending.delete_keys(pending.list_keys())
         pending.update([plan.digest()])
         result = index(plan.docs, records, handle.store, cleanup="full", source_id_key="source",
