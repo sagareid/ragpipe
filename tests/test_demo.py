@@ -18,12 +18,13 @@ from typer.testing import CliRunner
 
 from ragpipe import cli
 from ragpipe.cli import app
-from ragpipe.config import load_config
+from ragpipe.config import LLMConfig, load_config
 from ragpipe.demo import data
 from ragpipe.embedding.embedders import EMBEDDERS
 from ragpipe.indexing import stores
 from ragpipe.io import content_hash
 from ragpipe.query import graph as query_graph
+from ragpipe.query.usage import UsageLog
 from ragpipe.runs import RunStatus, write_status
 
 runner = CliRunner()
@@ -224,8 +225,6 @@ def test_live_question_respects_cap(here, backend, monkeypatch):
 def test_cap_reached_while_asking(here, backend, monkeypatch):
     config = config_file(here, BLOCKS + "llm: {model: fake-gemini, daily_request_cap: 1}\n")
     at = page(monkeypatch, config)
-    from ragpipe.query.usage import UsageLog
-
     UsageLog(here / "data" / "usage.jsonl", 1).check()  # used up after the page was drawn
     ask(at, "too late?")
     assert "daily request cap" in shown(at) and backend.llm.prompts == []
@@ -312,7 +311,7 @@ def test_missing_keys(here, backend, monkeypatch):
 
 
 @pytest.mark.parametrize("blocks,message", [
-    ("", "embedding and vector_store"), (BLOCKS, "llm block")])
+    ("", "embedding and vector_store"), (BLOCKS, "Type a Gemini model name")])
 def test_page_renders_with_blocks_missing(here, monkeypatch, blocks, message):
     at = page(monkeypatch, config_file(here, blocks))
     assert message in shown(at) and at.button(key="ask").disabled
@@ -408,6 +407,213 @@ def test_missing_extra_disables_only_its_setups(monkeypatch):
     assert data.setup_problem("dense") is None and data.setup_problem("dense+rerank") is None
     assert "rank_bm25" in data.setup_problem("hybrid")
     assert "rank_bm25" in data.setup_problem("hybrid+rerank")
+
+
+# The model name
+
+
+MODELS_PAGE = "https://ai.google.dev/gemini-api/docs/models"
+
+
+@pytest.fixture
+def built(backend, monkeypatch):
+    """The settings every chat model was built from; the fake takes the model's name."""
+    settings = []
+
+    def build(llm):
+        settings.append(llm)
+        backend.llm.model = llm.model
+        return backend.llm
+
+    monkeypatch.setattr(query_graph, "build_llm", build)
+    return settings
+
+
+def used(folder):
+    path = folder / "data" / "usage.jsonl"
+    return [json.loads(line)["model"] for line in path.read_text().splitlines()] \
+        if path.exists() else []
+
+
+def enter(at, model):
+    at.text_input(key="model").input(model).run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+@pytest.mark.parametrize("extra,overrides,start", [
+    (BLOCKS + LLM, [], "fake-gemini"),
+    (BLOCKS + LLM, ["llm.model=from-set"], "from-set"),
+    (BLOCKS, ["llm.model=from-set"], "from-set"),
+    (BLOCKS, [], ""),
+])
+def test_model_field_starts_from_the_config(here, backend, monkeypatch, extra, overrides, start):
+    at = page(monkeypatch, config_file(here, extra), set=overrides)
+    field = at.text_input(key="model")
+    assert field.label == "Gemini model" and field.value == start
+    ask_fields = [t.key for t in at.tabs[0].text_input]
+    assert ask_fields.index("model") < ask_fields.index("question")
+
+
+def test_model_typed_without_an_llm_block(here, backend, built, monkeypatch):
+    at = page(monkeypatch, config_file(here, BLOCKS))
+    assert at.button(key="ask").disabled and MODELS_PAGE in shown(at)
+    assert "Type a Gemini model name" in shown(at)
+    assert "300 of 300" in shown(at)
+    assert built == [] and backend.llm.prompts == []
+    enter(at, "my-model")
+    assert not at.button(key="ask").disabled and MODELS_PAGE not in shown(at)
+    assert built == [] and used(here) == []  # typing sends nothing
+    ask(at, "what is beta?")
+    assert built == [LLMConfig(model="my-model")]
+    assert used(here) == ["my-model"] and "299 of 300" in shown(at)
+    assert "Model: my-model" in shown(at)
+
+
+def test_emptied_field_turns_ask_off(here, backend, built, monkeypatch):
+    at = enter(page(monkeypatch, config_file(here)), "   ")
+    assert at.button(key="ask").disabled and MODELS_PAGE in shown(at)
+    assert built == []
+
+
+def test_default_cap_without_an_llm_block(here, backend, built, monkeypatch):
+    log = UsageLog(here / "data" / "usage.jsonl", 300)
+    for _ in range(300):
+        log.check("earlier")
+    at = enter(page(monkeypatch, config_file(here, BLOCKS)), "my-model")
+    assert "0 of 300" in shown(at) and "daily request cap" in shown(at)
+    assert at.button(key="ask").disabled
+    assert built == [] and backend.llm.prompts == []
+
+
+def test_other_llm_settings_are_kept(here, backend, built, monkeypatch):
+    config = config_file(here, BLOCKS + "llm: {model: first, temperature: 0.7, "
+                                        "daily_request_cap: 7, max_retries: 0}\n")
+    ask(enter(page(monkeypatch, config), "second"), "q?")
+    assert built == [LLMConfig(model="second", temperature=0.7, daily_request_cap=7,
+                               max_retries=0)]
+
+
+@pytest.mark.parametrize("typed,sent", [
+    ("  spaced-model-1.5_x \t", "spaced-model-1.5_x"),
+    ("models/prefixed-model", "prefixed-model"),
+    (" models/prefixed-model ", "prefixed-model"),
+])
+def test_model_name_is_tidied(here, backend, built, monkeypatch, typed, sent):
+    at = ask(enter(page(monkeypatch, config_file(here, BLOCKS)), typed), "q?")
+    assert [s.model for s in built] == [sent] and used(here) == [sent]
+    assert f"Model: {sent}" in shown(at)
+
+
+@pytest.mark.parametrize("typed", [
+    "two words", "a/b", "tunedModels/x", "models/", "models/models/x", "x?key=1", "x&y",
+    "x#y", "..", "a..b", "x:generateContent", "50%", "m\u00f6del", "a\nb", "-x",
+    "**bold**", GOOGLE_KEY, f"models/{PINECONE_KEY}"])
+def test_bad_model_name_is_refused(here, backend, built, monkeypatch, typed):
+    at = enter(page(monkeypatch, config_file(here, BLOCKS)), typed)
+    assert at.button(key="ask").disabled and "Not a Gemini model name" in shown(at)
+    assert "**bold**" not in rich(at) and GOOGLE_KEY not in rich(at)
+    assert built == [] and backend.llm.prompts == [] and used(here) == []
+
+
+def test_bad_name_typed_just_before_the_click_is_not_sent(here, backend, built, monkeypatch):
+    at = page(monkeypatch, config_file(here))
+    at.text_input(key="question").input("q?")
+    at.text_input(key="model").input("two words")
+    at.button(key="ask").click().run()  # one run: the button was still on when clicked
+    assert not at.exception and built == [] and used(here) == []
+
+
+def test_an_answer_keeps_its_model(here, backend, built, monkeypatch):
+    needs("rank_bm25")
+    config = config_file(here)
+    before = config.read_bytes()
+    at = ask(enter(page(monkeypatch, config), "model-a"), "q?")
+    enter(at, "model-b")
+    at.radio(key="mode").set_value("hybrid").run()
+    at.radio(key="mode").set_value("dense").run()
+    at.text_input(key="compare_question").input("beta?")
+    at.button(key="compare").click().run()
+    assert at.text_input(key="model").value == "model-b"
+    assert "Model: model-a" in shown(at) and "Model: model-b" not in shown(at)
+    assert [s.model for s in built] == ["model-a"] and len(backend.llm.prompts) == 1
+    # its own for each browser session, and in no file of the settings
+    assert page(monkeypatch, config).text_input(key="model").value == "fake-gemini"
+    assert config.read_bytes() == before
+    assert not [p for p in here.rglob("*") if p.is_file() and b"model-b" in p.read_bytes()]
+
+
+def test_unknown_model_then_a_corrected_name(here, backend, built, monkeypatch):
+    backend.llm.replies = [RuntimeError(f"404 models/no-such is not found {GOOGLE_KEY}"),
+                           backend.reply("Beta says so [2].", [2])]
+    at = ask(enter(page(monkeypatch, config_file(here, BLOCKS)), "no-such"), "q?")
+    text = shown(at)
+    assert "404 models/no-such is not found [masked]" in text and GOOGLE_KEY not in text
+    assert "Model: no-such" in text and "Traceback" not in text
+    ask(enter(at, "right-one"), "q?")
+    assert "Beta says so [2]." in shown(at) and "Model: right-one" in shown(at)
+    assert used(here) == ["no-such", "right-one"]
+
+
+@pytest.mark.parametrize("compare_first", [True, False])
+@pytest.mark.parametrize("llm,cap", [("", 300), ("llm: {model: from-config, "
+                                                 "daily_request_cap: 9}\n", 9)])
+def test_another_model_loads_nothing_again(here, backend, built, monkeypatch, llm, cap,
+                                           compare_first):
+    needs("rank_bm25")
+    from ragpipe.query.keyword import KeywordIndex
+    from ragpipe.query.rerank import Reranker
+
+    (here / "data").mkdir()
+    (here / "data" / "chunks.jsonl").write_text(json.dumps({
+        "page_content": "Keyword passage about beta.",
+        "metadata": {"source": "k.txt", "strategy": "recursive", "start_index": 0,
+                     "chunk_id": "k", "title": "K"}}) + "\n", encoding="utf-8")
+    loads = SimpleNamespace(keywords=0, rerankers=0)
+    read, start = KeywordIndex.from_dir, Reranker.__init__
+
+    def from_dir(*args):
+        loads.keywords += 1
+        return read(*args)
+
+    def init(self, settings):
+        loads.rerankers += 1
+        start(self, settings)
+
+    monkeypatch.setattr(KeywordIndex, "from_dir", from_dir)
+    monkeypatch.setattr(Reranker, "__init__", init)
+    monkeypatch.setattr(Reranker, "load", lambda self: None)
+    monkeypatch.setattr(Reranker, "rerank",
+                        lambda self, question, docs: [(doc, -n) for n, doc in enumerate(docs)])
+    monkeypatch.setattr(data, "_installed", lambda name: True)
+    at = page(monkeypatch, config_file(here, BLOCKS + llm), search="hybrid", rerank=True)
+    once = None
+    if compare_first:
+        at.text_input(key="compare_question").input("beta?")
+        at.button(key="compare").click().run()
+        # one keyword index for hybrid and one for hybrid+rerank
+        once = (backend.opened, backend.models, loads.keywords, loads.rerankers)
+        assert once == (1, 1, 2, 1) and built == []
+    for number, model in enumerate(("model-a", "model-b"), 1):
+        ask(enter(at, model), "beta?")
+        assert f"Model: {model}" in shown(at) and f"{cap - number} of {cap}" in shown(at)
+        assert not [e for e in at.error]
+        once = once or (backend.opened, backend.models, loads.keywords, loads.rerankers)
+        assert (backend.opened, backend.models, loads.keywords, loads.rerankers) == once
+    assert [s.model for s in built] == ["model-a", "model-b"]
+    assert [s.daily_request_cap for s in built] == [cap, cap]
+    assert used(here) == ["model-a", "model-b"]
+    assert len(backend.llm.prompts) == 2 and "Keyword passage" in str(backend.llm.prompts)
+
+
+def test_shown_commands_name_a_model_when_the_config_has_none(here, backend, monkeypatch):
+    at = enter(page(monkeypatch, config_file(here, BLOCKS)), "typed-model")
+    for command in ("--save-examples", "eval answers"):
+        [line] = [c.value for c in at.code if command in c.value]
+        assert "--set llm.model=<a-gemini-model-name>" in line
+    at = page(monkeypatch, config_file(here))
+    [line] = [c.value for c in at.code if "--save-examples" in c.value]
+    assert "llm.model" not in line
 
 
 # Reports

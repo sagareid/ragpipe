@@ -68,6 +68,8 @@ def _searcher(key: str, stamp: tuple, _cfg: Config) -> Searcher:
 
 
 def _shared_searcher(cfg: Config, stamp: tuple) -> Searcher:
+    """Cached without the llm block, so that another model loads nothing again."""
+    cfg = cfg.model_copy(update={"llm": None})
     return _searcher(cfg.model_dump_json(), stamp, cfg)
 
 
@@ -102,32 +104,31 @@ def _index_problems(cfg: Config) -> list[str]:
 
 
 def _ask_problems(cfg: Config) -> list[str]:
+    """What stops a question, apart from the model's name."""
     problems = _index_problems(cfg)
-    if cfg.llm is None:
-        problems.append("answering needs an llm block in the config, or start the page with "
-                        "--set llm.model=<a-gemini-model-name>")
-    else:
-        try:
-            check_ask_ready(cfg)
-        except Exception as exc:
-            problems.append(_error_text(exc))
+    try:
+        check_ask_ready(cfg)
+    except Exception as exc:
+        problems.append(_error_text(exc))
     return problems
 
 
 def _answer(question: str, cfg: Config, stamp: tuple) -> dict:
-    """One Gemini question. Calls nothing of streamlit's that could stop the script."""
+    """One Gemini question to ``cfg.llm.model``. Calls nothing of streamlit's that could stop
+    the script."""
+    asked = {"question": question, "model": cfg.llm.model}
     setup = data.setup_name(cfg.retrieval.mode, cfg.retrieval.rerank is not None)
     try:
         check_question(question)
         check_ask_ready(cfg)
         check_index_ready(cfg)
-        searcher = _shared_searcher(cfg, stamp)
+        searcher = data.AskingSearcher(_shared_searcher(cfg, stamp), cfg)
         with tracing(cfg, "ragpipe ask", ["demo", "ask"]) as tracer:
             result = ask(question, cfg, callbacks=tracer.callbacks, searcher=searcher)
     except Exception as exc:
-        return {"question": question, "setup": setup, "error": _error_text(exc)}
+        return {**asked, "setup": setup, "error": _error_text(exc)}
     cited = [result.sources.index(source) + 1 for source in result.citations]
-    return {"question": question, "setup": setup, "answer": result.answer,
+    return {**asked, "setup": setup, "answer": result.answer,
             "refused": result.refused, "citations": cited,
             "passages": [{"n": n, "title": s.title, "source": s.source, "text": s.text}
                          for n, s in enumerate(result.sources, 1)]}
@@ -153,13 +154,30 @@ def _queue(name: str, *keys: str) -> None:
     st.session_state[name] = tuple(st.session_state[key] for key in keys)
 
 
+def _model_option(cfg: Config) -> str:
+    """What a command shown on the page needs when the config names no model."""
+    return "" if cfg.llm else " --set llm.model=<a-gemini-model-name>"
+
+
 def _ask_tab(cfg: Config, options: dict, stamp: tuple) -> None:
     modes = ["dense", "hybrid"]
     mode = st.radio("Search", modes, index=modes.index(cfg.retrieval.mode), key="mode",
                     horizontal=True)
     rerank = st.checkbox("Rerank the found chunks", value=cfg.retrieval.rerank is not None,
                          key="rerank")
-    problems = _ask_problems(cfg)
+    # Kept in the browser session only; it starts as the config or --set has it.
+    st.session_state.setdefault("model", cfg.llm.model if cfg.llm else "")
+    model = data.model_name(st.text_input("Gemini model", key="model"))
+    if model == "":
+        st.warning("Type a Gemini model name to ask. Google lists them in its "
+                   f"[model list]({data.MODELS_URL}).")
+    elif model is None:
+        st.warning("Not a Gemini model name, so nothing can be sent. Use letters, digits, "
+                   "dots, hyphens and underscores, with or without models/ in front, and see "
+                   f"Google's [model list]({data.MODELS_URL}).")
+    # The model's name has no part in the other checks, so any name stands in for none.
+    asking = data.with_model(cfg, model or "none")
+    problems = _ask_problems(asking)
     problem = data.setup_problem(data.setup_name(mode, rerank))
     if problem:
         problems.append(problem)
@@ -168,26 +186,28 @@ def _ask_tab(cfg: Config, options: dict, stamp: tuple) -> None:
         st.info("This output folder has not indexed anything yet. If there is no index, run:")
         st.code(data.command("run", options=options), language="bash", wrap_lines=True)
 
-    remaining = None
-    if cfg.llm is not None:
-        cap = cfg.llm.daily_request_cap
-        remaining = UsageLog(cfg.output_dir / USAGE_FILE, cap).remaining()
-        st.text(f"Gemini requests remaining today: {remaining} of {cap}")
-        if remaining == 0:
-            st.warning("The daily request cap is reached. It resets at 00:00 UTC, or raise "
-                       "llm.daily_request_cap.")
+    cap = asking.llm.daily_request_cap
+    remaining = UsageLog(cfg.output_dir / USAGE_FILE, cap).remaining()
+    st.text(f"Gemini requests remaining today: {remaining} of {cap}")
+    if remaining == 0:
+        st.warning("The daily request cap is reached. It resets at 00:00 UTC, or raise "
+                   "llm.daily_request_cap.")
 
     st.text_input("Question", key="question")
     busy = "asking" in st.session_state
-    st.button("Ask", key="ask", on_click=_queue, args=("asking", "question", "mode", "rerank"),
-              disabled=bool(problems) or remaining == 0 or busy)
+    st.button("Ask", key="ask", on_click=_queue,
+              args=("asking", "question", "mode", "rerank", "model"),
+              disabled=not model or bool(problems) or remaining == 0 or busy)
     job = st.session_state.pop("asking", None)
     if job is not None and not problems:
-        question, mode, rerank = job
-        with st.spinner("Searching and asking Gemini..."):
-            # Kept before anything that could stop this run, so a paid answer is not lost.
-            st.session_state["answer"] = _answer(
-                question, data.with_retrieval(cfg, mode, rerank), stamp)
+        question, mode, rerank, typed = job
+        name = data.model_name(typed)  # checked again: it may have changed with the click
+        if name:
+            with st.spinner("Searching and asking Gemini..."):
+                # Kept before anything that could stop this run, so a paid answer is not lost.
+                st.session_state["answer"] = _answer(
+                    question, data.with_model(data.with_retrieval(cfg, mode, rerank), name),
+                    stamp)
         st.rerun()  # to draw the button and the remaining requests again
 
     shown = st.session_state.get("answer")
@@ -195,21 +215,22 @@ def _ask_tab(cfg: Config, options: dict, stamp: tuple) -> None:
         st.subheader("Answer")
         st.text(f"Question: {shown['question']}")
         st.text(f"Setup: {shown['setup']}")
+        st.text(f"Model: {shown['model']}")
         if "error" in shown:
             st.error("The question was not answered:")
             st.code(shown["error"], language=None, wrap_lines=True)
         else:
             _show_answer(shown)
-    _examples(options)
+    _examples(options, _model_option(cfg))
 
 
 def _choose_example(number: int) -> None:
     st.session_state["example"] = number
 
 
-def _examples(options: dict) -> None:
+def _examples(options: dict, no_model: str) -> None:
     st.subheader("Example questions")
-    make = data.command("demo", "--save-examples", options=options)
+    make = data.command("demo", "--save-examples", options=options) + no_model
     if not data.EXAMPLES_FILE.exists():
         st.info("No saved example answers yet. This asks Gemini once per example and saves "
                 "the answers:")
@@ -323,8 +344,7 @@ def _results_tab(cfg: Config, options: dict, out_dirs: list[Path]) -> None:
         st.info("No reports yet. The commands below create them.")
     commands = {
         "retrieval": data.command("eval", "retrieval", options=options),
-        "answers": data.command("eval", "answers", options=options)
-        + ("" if cfg.llm else " --set llm.model=<a-gemini-model-name>"),
+        "answers": data.command("eval", "answers", options=options) + _model_option(cfg),
     }
     charts = {"retrieval": [("recall", "precision", "hit", "mrr")],
               "answers": [("faithful", "cited", "citation_hits_gold"), ("correctness",)]}

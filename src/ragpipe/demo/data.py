@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import threading
 from datetime import datetime, timezone
@@ -17,7 +18,7 @@ from typing import Callable, Iterable, Sequence
 from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStore
 
-from ragpipe.config import Config, RerankConfig
+from ragpipe.config import Config, LLMConfig, RerankConfig
 from ragpipe.embedding.embedders import EMBEDDERS
 from ragpipe.observability import scrub, tracing
 from ragpipe.query.retrieve import Searcher, Source, open_store
@@ -105,6 +106,33 @@ def compare(question: str, cfg: Config, store: VectorStore, *,
     return found
 
 
+# The model named on the page
+
+MODELS_URL = "https://ai.google.dev/gemini-api/docs/models"
+
+
+def model_name(typed: str) -> str | None:
+    """The model id in ``typed``, without spaces around it or a ``models/`` prefix, which the
+    library adds itself. Empty when nothing is typed, None when it cannot be a model id."""
+    text = typed.strip()
+    if not text:
+        return ""
+    name = text.removeprefix("models/")
+    # A key pasted into the wrong field must not be sent as a model name, nor logged.
+    if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) or ".." in name
+            or scrub(name) != name):
+        return None
+    return name
+
+
+def with_model(cfg: Config, model: str) -> Config:
+    """A copy of ``cfg`` that asks ``model``. Without an ``llm`` block, the other llm
+    settings take their defaults."""
+    llm = (LLMConfig(model=model) if cfg.llm is None
+           else cfg.llm.model_copy(update={"model": model}))
+    return cfg.model_copy(update={"llm": llm})
+
+
 # Models shared by every browser session
 
 # One search or reranking at a time: the embedder, the reranker and the stores are not known
@@ -134,6 +162,21 @@ class LockedSearcher(Searcher):
     def rerank(self, question, candidates):
         with MODEL_LOCK:
             return super().rerank(question, candidates)
+
+
+class AskingSearcher(Searcher):
+    """Searches with a shared searcher's store, keyword index and reranker, under ``cfg``,
+    whose ``llm`` block is this question's. ``cfg`` must search as the shared one does."""
+
+    def __init__(self, shared: Searcher, cfg: Config):
+        super().__init__(cfg, shared.store)
+        self._shared = shared
+
+    def search(self, question: str):
+        return self._shared.search(question)
+
+    def rerank(self, question, candidates):
+        return self._shared.rerank(question, candidates)
 
 
 def open_shared_store(cfg: Config, embedder: Callable[..., Embeddings]) -> VectorStore:

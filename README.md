@@ -502,8 +502,7 @@ Install and open it:
 python3 -m venv .venv
 .venv/bin/pip install -e '.[tokens,index,rag,observability,demo]'
 .venv/bin/ragpipe run -c configs/legalbench.yaml      # once, to build the index
-.venv/bin/ragpipe demo -c configs/legalbench.yaml --update-config configs/wikipedia.yaml \
-    --set llm.model=<a-gemini-model-name>
+.venv/bin/ragpipe demo -c configs/legalbench.yaml --update-config configs/wikipedia.yaml
 ```
 
 Then open <http://127.0.0.1:8501>. Keys go in `.env` as for the other commands. Stop the page
@@ -515,14 +514,23 @@ with Ctrl+C.
   `--rerank` / `--no-rerank` work as for `ask`.
 - `--update-config PATH` (repeatable) names the configs the Update tab can run; without it,
   the `-c` one. An update runs the file as it is: `--set` and `--strategy` do not apply to it.
-- Anything missing (a key, the `llm` block, a package, the index, a report) is a message on
+- Anything missing (a key, a model name, a package, the index, a report) is a message on
   the page with what to do.
 - `configs/legalbench.yaml` searches only `txt` sources (`retrieval.filter`), so the
   Wikipedia pages that `configs/wikipedia.yaml` adds do not appear in its answers. Add
   `--set 'retrieval.filter={}'` to search them too.
 
-**Ask** sends one Gemini request each time you press the button, and never otherwise. It
-counts towards the daily cap and is traced as `ask` is.
+**Ask** sends one Gemini request each time you press the button (more only if one is retried),
+and never otherwise. It counts towards the daily cap and is traced as `ask` is.
+
+Type the model in the **Gemini model** field; Google's
+[model list](https://ai.google.dev/gemini-api/docs/models) has the names, with or without
+`models/` in front. The field starts with `llm.model` from the config or from
+`--set llm.model=<a-gemini-model-name>`, and is empty when there is neither. What you type
+answers the next question, is kept for that browser session only, and does not change the
+config. Without an `llm` block the other `llm` settings have their defaults, a cap of 300
+requests a day included; to change one, set it in an `llm` block or with `--set`, together
+with `llm.model`.
 
 **Example answers.** This asks about 5 questions from the evaluation benchmarks for real, one
 Gemini request each, and saves them in `docs/demo/saved_answers.json`; the page then shows
