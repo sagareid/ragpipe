@@ -1,8 +1,10 @@
 # tests/test_cli.py
 import os
 import re
+import shlex
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from test_graph import documents, index_backend  # noqa: F401  (index_backend is a fixture)
@@ -147,7 +149,7 @@ def test_shrink_guard_exit_1(tmp_path, pinecone_key, index_backend, monkeypatch)
     r = runner.invoke(app, ["index", "-c", config], input="")  # end of input
     assert r.exit_code == 1 and "No answer" in r.output and "Traceback" not in r.output, r.output
     run_id = run_id_of(r)
-    assert f"--resume {run_id}" in r.output
+    assert f"--resume {run_id}" in r.output and "--strategy" not in r.output
 
     monkeypatch.setattr(cli, "_is_terminal", lambda: False)
     r = runner.invoke(app, ["run", "-c", config, "--resume", run_id], input="y\n")
@@ -178,6 +180,31 @@ def test_ctrl_c_at_the_prompt_deletes_nothing(tmp_path, pinecone_key, index_back
     assert index_backend.texts() == before
     with output_lock(tmp_path / "data"):
         pass
+
+
+def test_printed_resume_command_keeps_the_strategy(tmp_path, pinecone_key, index_backend, monkeypatch):
+    """The --set options only fit the strategy given on the command line, not the config's."""
+    args = ["--strategy", "recursive", "--set", "chunking.params.chunk_size=400",
+            "--set", "chunking.params.chunk_overlap=0"]
+
+    def config_of(n):
+        path = Path(index_file(tmp_path, n))
+        path.write_text(path.read_text() + "chunking: {strategy: small_to_big}\n")
+        return str(path)
+
+    r = runner.invoke(app, ["run", "-c", config_of(10), *args])
+    assert r.exit_code == 0, r.output
+    config = config_of(3)
+    monkeypatch.setattr(cli, "_is_terminal", lambda: True)
+    r = runner.invoke(app, ["run", "-c", config, *args], input="")  # end of input
+    assert r.exit_code == 1 and "No answer" in r.output, r.output
+
+    [later] = re.findall(r"To answer later: (.+)$", r.output, re.M)
+    program, *command = shlex.split(later)
+    assert program == "ragpipe"
+    r = runner.invoke(app, command, input="y\n")
+    assert r.exit_code == 0 and "index_deleted: 7" in r.output, r.output
+    assert len(index_backend.texts()) == 3
 
 
 def test_run_id_shown_before_crash(tmp_path, corpus, isolated, monkeypatch):

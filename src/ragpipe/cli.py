@@ -82,8 +82,10 @@ def _execute(command: str, config: Path, overrides: list[str] | None, stages: li
         typer.echo(f"Error: {exc}; nothing was changed. Resume it in a terminal to answer.")
         raise typer.Exit(1)
     except typer.Abort:  # end of input or Ctrl+C at the approval prompt
-        # The same --set options, or the run may be looked for in another output_dir.
+        # The same --set options, or the run may be looked for in another output_dir. They are
+        # validated against the strategy, so that has to be the same too.
         later = shlex.join(["ragpipe", "run", "-c", str(config),
+                            *(["--strategy", strategy] if strategy is not None else []),
                             *(arg for item in overrides or [] for arg in ("--set", item)),
                             "--resume", run_id])
         typer.echo(scrub(f"\nNo answer, so nothing was deleted. To answer later: {later}"))
