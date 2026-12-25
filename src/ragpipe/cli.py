@@ -1,4 +1,4 @@
-"""ragpipe command line: ingest, crawl, chunk, run, index, search, eval."""
+"""ragpipe command line: ingest, crawl, chunk, run, index, search, ask, eval."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from ragpipe.observability import scrub, tracing
 from ragpipe.runs import recorded_run
 
 # Local variables can hold keys, so tracebacks must not show them.
-app = typer.Typer(help="RAG pipeline: ingest files, crawl the web, chunk, index and search them.",
+app = typer.Typer(help="RAG pipeline: ingest files, crawl the web, chunk, index, search and ask them.",
                   no_args_is_help=True, pretty_exceptions_show_locals=False)
 eval_app = typer.Typer(help="Measure quality against labelled questions.", no_args_is_help=True,
                        pretty_exceptions_show_locals=False)
@@ -221,6 +221,13 @@ def _printable(text: str) -> str:
     return "".join(c for c in text if not unicodedata.category(c).startswith("C"))
 
 
+def _printable_lines(text: str) -> list[str]:
+    """Like ``_printable``, but keeping the line breaks and the spacing within a line."""
+    return ["".join(c for c in line.replace("\t", " ")
+                    if not unicodedata.category(c).startswith("C"))
+            for line in text.splitlines()]
+
+
 @app.command()
 def search(question: str = typer.Argument(..., help="What to look for."), config: Path = ConfigOpt,
            set_: Optional[list[str]] = SetOpt, strategy: Optional[str] = StrategyOpt,
@@ -248,6 +255,44 @@ def search(question: str = typer.Argument(..., help="What to look for."), config
         typer.echo(f"{number}. {_printable(found.title)}  (score {found.score:.3f})")
         typer.echo(f"   {_printable(found.source)}")
         typer.echo(f"   {preview}")
+
+
+@app.command()
+def ask(question: str = typer.Argument(..., help="The question to answer."),
+        config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt,
+        strategy: Optional[str] = StrategyOpt,
+        search_mode: Optional[SearchMode] = SearchOpt,
+        rerank: Optional[bool] = RerankOpt) -> None:
+    """Answer QUESTION from the index with Gemini, citing the passages used."""
+    _load_env()
+    with _reported_errors():
+        from ragpipe.indexing.stores import check_index_ready
+        from ragpipe.query.generate import AnswerError, check_ask_ready
+        from ragpipe.query.graph import ask as answer
+        from ragpipe.query.retrieve import check_question
+
+        cfg = load_config(config, set_ or [], strategy=strategy)
+        _search_options(cfg, search_mode, rerank)
+        check_question(question)
+        check_ask_ready(cfg)
+        check_index_ready(cfg)
+        try:
+            with tracing(cfg, "ragpipe ask", ["cli", "ask"]) as tracer:
+                result = answer(question, cfg, callbacks=tracer.callbacks)
+        except AnswerError as exc:
+            typer.echo(f"Error: {_printable(scrub(str(exc)))}")
+            raise typer.Exit(1)
+
+    typer.echo("\n".join(_printable_lines(result.answer)))
+    if not result.sources:
+        typer.echo("No passages found. Check retrieval.filter, and that the index is up to date.")
+    elif not result.refused and not result.citations:
+        typer.echo("\nNote: this answer cites none of the sources, so it is not backed by them.")
+    elif result.citations:
+        typer.echo("")
+        for cited in result.citations:
+            typer.echo(f"[{result.sources.index(cited) + 1}] {_printable(cited.title)}")
+            typer.echo(f"    {_printable(cited.source)}")
 
 
 PROGRESS_EVERY = 50
@@ -308,6 +353,99 @@ def eval_retrieval(
     if len(skipped) > SKIPPED_SHOWN:
         typer.echo(f"  ... and {len(skipped) - SKIPPED_SHOWN} more, listed in the report")
     typer.echo(f"report: {path}")
+
+
+def _answered(done: int, total: int) -> None:
+    typer.echo(f"evaluated {done}/{total} questions")
+
+
+def _answer_scores(name: str, averages: dict) -> str:
+    return f"{name}: " + "  ".join(
+        f"{score} {'-' if entry['value'] is None else format(entry['value'], '.3f')} "
+        f"({entry['items']})" for score, entry in averages.items())
+
+
+@eval_app.command("answers")
+def eval_answers(
+        config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt,
+        strategy: Optional[str] = StrategyOpt,
+        limit: Optional[int] = typer.Option(
+            None, "--limit", min=1,
+            help="Evaluate this many questions instead of evaluation.answer_sample."),
+        name: Optional[str] = typer.Option(None, "--name", help="Name of the run."),
+        search_mode: Optional[SearchMode] = SearchOpt,
+        rerank: Optional[bool] = RerankOpt,
+        min_faithful: Optional[float] = typer.Option(
+            None, "--min-faithful", help="Fail below this average faithfulness, 0 to 1."),
+        min_correct: Optional[float] = typer.Option(
+            None, "--min-correct", help="Fail below this average correctness, 0 to 2.")) -> None:
+    """Answer labelled questions with Gemini and grade the answers. Costs Gemini requests."""
+    _load_env()
+    with _reported_errors():
+        from ragpipe.evaluation.answers import (check_cap, evaluate_answers,
+                                                failed_thresholds, judge_model, sample_items)
+        from ragpipe.evaluation.legalbench import load_items
+        from ragpipe.evaluation.retrieval import EvaluationStopped, open_index, write_report
+        from ragpipe.indexing.stores import check_index_ready
+        from ragpipe.query.generate import build_llm, check_ask_ready
+
+        for option, value, highest in (("--min-faithful", min_faithful, 1),
+                                       ("--min-correct", min_correct, 2)):
+            if value is not None and not 0 <= value <= highest:  # also refuses nan
+                raise ValueError(f"{option} must be between 0 and {highest}, not {value}")
+        cfg = load_config(config, set_ or [], strategy=strategy)
+        _search_options(cfg, search_mode, rerank)
+        check_ask_ready(cfg)
+        check_index_ready(cfg)
+        items, skipped = load_items(cfg)
+        sample = sample_items(items, limit or cfg.evaluation.answer_sample, cfg.evaluation.seed)
+        if not sample:
+            first = f"; the first reason: {skipped[0]}" if skipped else ""
+            raise ValueError(f"there is no question to evaluate ({len(skipped)} skipped{first})")
+        check_cap(cfg, len(sample))  # before any model is loaded or anything is sent
+        llm = build_llm(cfg.llm)
+        judge_llm = build_llm(cfg.llm, model=judge_model(cfg))
+        try:
+            with tracing(cfg, "ragpipe eval answers", ["cli", "eval"]) as tracer:
+                report = evaluate_answers(cfg, open_index(cfg), sample, llm=llm,
+                                          judge_llm=judge_llm, run_name=name, tracer=tracer,
+                                          progress=_answered)
+                report.update(limit=limit, questions_scorable=len(items), skipped=len(skipped),
+                              skipped_reasons=skipped,
+                              thresholds={"min_faithful": min_faithful,
+                                          "min_correct": min_correct})
+                path = write_report(report, cfg.output_dir, "answers")  # before the flush
+        except EvaluationStopped as exc:
+            typer.echo(f"Error: {exc}")
+            raise typer.Exit(1)
+
+    counts = report["counts"]
+    typer.echo(f"\nrun: {_printable(report['run_name'])}")
+    typer.echo(f"search: {report['search_mode']}")
+    typer.echo(f"reranker: {_printable(report['reranker'] or 'none')}")
+    typer.echo(f"{counts['scored']} scored, {counts['failed']} failed, "
+               f"of {counts['selected']} questions")
+    if report["stopped"]:
+        typer.echo(f"The run stopped early: {_printable(report['stopped'])}")
+    typer.echo("Averages over scored questions, with how many each covers:")
+    typer.echo(_answer_scores("overall", report["averages"]["overall"]))
+    for benchmark, averages in report["averages"]["benchmarks"].items():
+        typer.echo(_answer_scores(benchmark, averages))
+    failed = [record for record in report["questions"] if record["error"]]
+    if failed:
+        typer.echo("failed:")
+    for record in failed:
+        typer.echo(f"  - {_printable(record['question'])}: {_printable(record['error'])}")
+    if skipped:
+        typer.echo(f"skipped: {len(skipped)} questions could not be used, listed in the report")
+    if report["langfuse_url"]:
+        typer.echo(f"Langfuse: {_printable(report['langfuse_url'])}")
+    typer.echo(f"report: {path}")
+    problems = failed_thresholds(report, min_faithful, min_correct)
+    for problem in problems:
+        typer.echo(f"Below threshold {problem}")
+    if failed or problems:
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

@@ -206,15 +206,15 @@ def evaluate(cfg: Config, store: VectorStore, items: list[EvalItem], skipped: li
     }
 
 
-def write_report(report: dict, out_dir: Path) -> Path:
-    """Write ``{out_dir}/eval/retrieval-<timestamp>.json``, whole or not at all."""
+def write_report(report: dict, out_dir: Path, kind: str = "retrieval") -> Path:
+    """Write ``{out_dir}/eval/<kind>-<timestamp>.json``, whole or not at all."""
     folder = Path(out_dir) / "eval"
     folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    path, number = folder / f"retrieval-{stamp}.json", 1
+    path, number = folder / f"{kind}-{stamp}.json", 1
     while path.exists():
         number += 1
-        path = folder / f"retrieval-{stamp}-{number}.json"
+        path = folder / f"{kind}-{stamp}-{number}.json"
     temporary = path.with_suffix(f".{os.getpid()}.tmp")
     try:
         temporary.write_text(scrub(json.dumps(report, ensure_ascii=False, indent=2)),
