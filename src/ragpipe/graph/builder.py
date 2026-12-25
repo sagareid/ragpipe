@@ -86,12 +86,14 @@ def run_pipeline(config: Config, stages: Sequence[str], run_id: str | None = Non
             if (saved.next and "index" in saved.values.get("stages", [])
                     and saved.values.get("can_ask") != can_ask):
                 initial = Command(update={"can_ask": can_ask})
-        state = graph.invoke(initial, run_cfg)
+        # Each step is on disk before the next starts: a run that is stopped or killed then
+        # loses only the step it was in. (The default writes in the background.)
+        state = graph.invoke(initial, run_cfg, durability="sync")
         while approve is not None and state.get("__interrupt__"):
             pause = state["__interrupt__"][0].value
             answer = {"approved": bool(approve(pause)), "recorded": pause["recorded"],
                       "new": pause["new"]}
-            state = graph.invoke(Command(resume=answer), run_cfg)
+            state = graph.invoke(Command(resume=answer), run_cfg, durability="sync")
     return {**state, "run_id": run_id}
 
 

@@ -2,6 +2,8 @@
 import json
 import subprocess
 import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -16,6 +18,7 @@ from ragpipe.embedding.embedders import EMBEDDERS
 from ragpipe.graph.builder import ApprovalPending, build_ingestion_graph, run_pipeline
 from ragpipe.indexing.prepare import IndexingError
 from ragpipe.indexing.stores import RECORD_NAMESPACES, VECTOR_STORES, StoreHandle
+from langgraph.checkpoint.sqlite import SqliteSaver
 from ragpipe.graph import nodes
 from ragpipe.chunking import strategies
 from ragpipe.crawling.web_loader import CrawlResult
@@ -83,6 +86,69 @@ def test_resume_after_failure(tmp_path, corpus, monkeypatch):
     monkeypatch.setitem(strategies.CHUNKERS, "recursive", real)
     out = run_pipeline(cfg, ["ingest", "chunk"], run_id="r1", resume=True)
     assert out["counts"]["chunks"] > 0 and calls["ingest"] == 1
+
+
+@pytest.fixture
+def slow_checkpoints(monkeypatch):
+    """A slow disk: a step that starts without waiting for the last save will not find it."""
+    real = SqliteSaver.put
+
+    def put(*args, **kwargs):
+        time.sleep(0.2)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(SqliteSaver, "put", put)
+
+
+def checkpoint_on_disk(cfg, run_id):
+    """The values in the last saved checkpoint, without the writes still pending on it."""
+    with SqliteSaver.from_conn_string(str(Path(cfg.output_dir) / "checkpoints.sqlite")) as saver:
+        found = saver.get_tuple({"configurable": {"thread_id": run_id}})
+    return found.checkpoint["channel_values"] if found else {}
+
+
+def test_step_is_saved_before_the_next_starts(tmp_path, corpus, monkeypatch, slow_checkpoints):
+    """In a new run and in a resumed one, so that a killed process loses only the step it was in."""
+    cfg, saved = make_cfg(tmp_path, corpus), {}
+    real_chunker, real_validate = strategies.CHUNKERS["recursive"], nodes.validate
+
+    def on_disk(step):
+        saved[step] = set(checkpoint_on_disk(cfg, "r1").get("counts", {}))
+
+    def crash(*args):
+        on_disk("chunk")
+        raise RuntimeError("boom")
+
+    def validate(state):
+        on_disk("validate")
+        return real_validate(state)
+
+    monkeypatch.setattr(nodes, "validate", validate)
+    monkeypatch.setitem(strategies.CHUNKERS, "recursive", crash)
+    with pytest.raises(RuntimeError, match="boom"):
+        run_pipeline(cfg, ["ingest", "chunk"], run_id="r1")
+    assert "documents" in saved["chunk"]
+    monkeypatch.setitem(strategies.CHUNKERS, "recursive", real_chunker)
+    run_pipeline(cfg, ["ingest", "chunk"], run_id="r1", resume=True)
+    assert "chunks" in saved["validate"]
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_approval_is_saved_before_indexing_starts(tmp_path, index_backend, monkeypatch, later,
+                                                  slow_checkpoints):
+    """Answered at once, or by resuming the paused run."""
+    cfg, saved = shrunk(tmp_path, index_backend), []
+    real = nodes.embed_index_node
+
+    def embed_index(state):
+        saved.append(checkpoint_on_disk(cfg, "p1").get("approved_count"))
+        return real(state)
+
+    monkeypatch.setattr(nodes, "embed_index_node", embed_index)
+    if later:
+        with pytest.raises(NoAnswer):
+            run_pipeline(cfg, ALL, run_id="p1", approve=no_answer)
+    out = run_pipeline(cfg, ALL, run_id="p1", resume=later, approve=Recorder(True))
+    assert saved == [3] and out["counts"]["index_deleted"] == 7
 
 
 def test_failed_ingest_keeps_previous_files(tmp_path, corpus):
