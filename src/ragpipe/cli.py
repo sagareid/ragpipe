@@ -1,4 +1,4 @@
-"""ragpipe command line: ingest, crawl, chunk, run, index, search, eval."""
+"""ragpipe command line: ingest, crawl, chunk, run, index, search, ask, eval."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from ragpipe.lock import BusyError, output_locks
 from ragpipe.observability import scrub, tracing
 
 # Local variables can hold keys, so tracebacks must not show them.
-app = typer.Typer(help="RAG pipeline: ingest files, crawl the web, chunk, index and search them.",
+app = typer.Typer(help="RAG pipeline: ingest files, crawl the web, chunk, index, search and ask them.",
                   no_args_is_help=True, pretty_exceptions_show_locals=False)
 eval_app = typer.Typer(help="Measure quality against labelled questions.", no_args_is_help=True,
                        pretty_exceptions_show_locals=False)
@@ -194,6 +194,13 @@ def _printable(text: str) -> str:
     return "".join(c for c in text if not unicodedata.category(c).startswith("C"))
 
 
+def _printable_lines(text: str) -> list[str]:
+    """Like ``_printable``, but keeping the line breaks and the spacing within a line."""
+    return ["".join(c for c in line.replace("\t", " ")
+                    if not unicodedata.category(c).startswith("C"))
+            for line in text.splitlines()]
+
+
 @app.command()
 def search(question: str = typer.Argument(..., help="What to look for."), config: Path = ConfigOpt,
            set_: Optional[list[str]] = SetOpt, strategy: Optional[str] = StrategyOpt,
@@ -221,6 +228,44 @@ def search(question: str = typer.Argument(..., help="What to look for."), config
         typer.echo(f"{number}. {_printable(found.title)}  (score {found.score:.3f})")
         typer.echo(f"   {_printable(found.source)}")
         typer.echo(f"   {preview}")
+
+
+@app.command()
+def ask(question: str = typer.Argument(..., help="The question to answer."),
+        config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt,
+        strategy: Optional[str] = StrategyOpt,
+        search_mode: Optional[SearchMode] = SearchOpt,
+        rerank: Optional[bool] = RerankOpt) -> None:
+    """Answer QUESTION from the index with Gemini, citing the passages used."""
+    _load_env()
+    with _reported_errors():
+        from ragpipe.indexing.stores import check_index_ready
+        from ragpipe.query.generate import AnswerError, check_ask_ready
+        from ragpipe.query.graph import ask as answer
+        from ragpipe.query.retrieve import check_question
+
+        cfg = load_config(config, set_ or [], strategy=strategy)
+        _search_options(cfg, search_mode, rerank)
+        check_question(question)
+        check_ask_ready(cfg)
+        check_index_ready(cfg)
+        try:
+            with tracing(cfg, "ragpipe ask", ["cli", "ask"]) as tracer:
+                result = answer(question, cfg, callbacks=tracer.callbacks)
+        except AnswerError as exc:
+            typer.echo(f"Error: {_printable(scrub(str(exc)))}")
+            raise typer.Exit(1)
+
+    typer.echo("\n".join(_printable_lines(result.answer)))
+    if not result.sources:
+        typer.echo("No passages found. Check retrieval.filter, and that the index is up to date.")
+    elif not result.refused and not result.citations:
+        typer.echo("\nNote: this answer cites none of the sources, so it is not backed by them.")
+    elif result.citations:
+        typer.echo("")
+        for cited in result.citations:
+            typer.echo(f"[{result.sources.index(cited) + 1}] {_printable(cited.title)}")
+            typer.echo(f"    {_printable(cited.source)}")
 
 
 PROGRESS_EVERY = 50

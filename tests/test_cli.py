@@ -1,4 +1,5 @@
 # tests/test_cli.py
+import json
 import os
 import re
 import shlex
@@ -8,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from langchain_core.documents import Document
 from test_graph import documents, index_backend  # noqa: F401  (index_backend is a fixture)
 from test_rerank import plain_model
@@ -452,3 +454,161 @@ def test_search_traceback_hides_key(tmp_path, error, padding):
         cwd=tmp_path, env={**os.environ, "PINECONE_API_KEY": FAKE_KEY + padding})
     assert done.returncode != 0 and "[masked]" in done.stdout + done.stderr, done.stderr
     assert FAKE_KEY not in done.stdout + done.stderr
+
+
+# Ask
+
+GOOGLE_KEY = "AIza-fake-google-key-0012"
+ANSWER_LLM = "llm: {model: fake-gemini}\n"
+
+
+@pytest.fixture
+def ask_backend(monkeypatch, search_backend):
+    """The search backend, a key, and a fake chat model in place of Gemini."""
+    pytest.importorskip("langchain_google_genai")
+    from test_generate import fake, reply
+
+    from ragpipe.query import graph as query_graph
+
+    monkeypatch.setenv("GOOGLE_API_KEY", GOOGLE_KEY)
+    for name in ("GEMINI_API_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_PUBLIC_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    search_backend.store = FoundStore("Alpha passage", "Beta passage")
+    search_backend.llm = fake(reply("Beta says so [2].", [2]))
+    search_backend.reply = reply
+    monkeypatch.setattr(query_graph, "build_llm", lambda settings: search_backend.llm)
+    return search_backend
+
+
+def ask_file(tmp_path, extra=ANSWER_LLM):
+    path = tmp_path / "ask.yaml"
+    path.write_text(f"output_dir: '{tmp_path / 'data'}'\n{INDEX_BLOCKS}{extra}")
+    return str(path)
+
+
+def test_ask_command(tmp_path, ask_backend):
+    ask_backend.llm.replies = [ask_backend.reply(
+        "Line one\x1b]0;x\x07 [2].\r\n\nLine\u202e two [1][9].", [2])]
+    r = runner.invoke(app, ["ask", "what is beta?", "-c", ask_file(tmp_path)], color=True)
+    assert r.exit_code == 0, r.output
+    lines = r.output.splitlines()
+    assert lines[:3] == ["Line one]0;x [2].", "", "Line two [1]."], r.output
+    # in the order first cited, under the numbers the answer uses
+    assert r.output.index("[2] The[31m Title") < r.output.index("[1] The[31m Title")
+    assert r.output.index("docs/1.txt") < r.output.index("docs/0.txt")
+    assert not {c for c in r.output if c != "\n" and not c.isprintable()}
+    assert [p.name for p in (tmp_path / "data").iterdir()] == ["usage.jsonl"]
+
+
+def test_ask_uncited_answer_says_so(tmp_path, ask_backend):
+    ask_backend.llm.replies = [ask_backend.reply("It just is.", [])]
+    r = runner.invoke(app, ["ask", "q", "-c", ask_file(tmp_path)])
+    assert r.exit_code == 0 and "cites none of the sources" in r.output, r.output
+    assert "docs/0.txt" not in r.output
+
+
+def test_ask_refusal(tmp_path, ask_backend):
+    ask_backend.llm.replies = [ask_backend.reply("Not in the sources.", [1])]
+    r = runner.invoke(app, ["ask", "q", "-c", ask_file(tmp_path)])
+    assert r.exit_code == 0 and r.output.strip() == "not in the sources", r.output
+
+
+def test_ask_nothing_found(tmp_path, ask_backend):
+    ask_backend.store = FoundStore()
+    r = runner.invoke(app, ["ask", "q", "-c", ask_file(tmp_path)])
+    assert r.exit_code == 0, r.output
+    assert "not in the sources" in r.output and "No passages found" in r.output
+    assert ask_backend.llm.prompts == []
+
+
+def test_ask_options(tmp_path, ask_backend):
+    args = ["ask", "q", "-c", ask_file(tmp_path), "--strategy", "small_to_big",
+            "--set", "retrieval.k=3", "--search", "dense", "--no-rerank"]
+    r = runner.invoke(app, args)
+    assert r.exit_code == 0, r.output
+    [(cfg, namespace)] = ask_backend.opened
+    assert namespace == "small_to_big" and cfg.retrieval.k == 3
+
+
+@pytest.mark.parametrize("response,message", [
+    (dict(finish="MAX_TOKENS"), "cut off"),
+    (dict(finish="SAFETY", content=""), "SAFETY"),
+    (dict(content="not json"), "malformed"),
+    (dict(content=""), "empty"),
+])
+def test_ask_bad_response_exit_1(tmp_path, ask_backend, response, message):
+    ask_backend.llm.replies = [ask_backend.reply("HALF [1]", **response)]
+    r = runner.invoke(app, ["ask", "q", "-c", ask_file(tmp_path)])
+    assert r.exit_code == 1 and message in r.output, r.output
+    assert "Traceback" not in r.output and "HALF" not in r.output
+
+
+def test_ask_cap_exit_1(tmp_path, ask_backend):
+    config = ask_file(tmp_path, "llm: {model: fake-gemini, daily_request_cap: 1}\n")
+    assert runner.invoke(app, ["ask", "q", "-c", config]).exit_code == 0
+    r = runner.invoke(app, ["ask", "q", "-c", config])
+    assert r.exit_code == 1 and "daily request cap" in r.output, r.output
+    assert len(ask_backend.llm.prompts) == 1
+
+
+def test_ask_api_error_hides_key(tmp_path, ask_backend):
+    ask_backend.llm.replies = [RuntimeError(f"rejected {GOOGLE_KEY}")]
+    r = runner.invoke(app, ["ask", "q", "-c", ask_file(tmp_path)])
+    assert r.exit_code == 1 and "[masked]" in r.output, r.output
+    assert GOOGLE_KEY not in r.output and "Traceback" not in r.output
+
+
+def test_missing_google_key(tmp_path, ask_backend, monkeypatch):
+    monkeypatch.delenv("GOOGLE_API_KEY")
+    r = runner.invoke(app, ["ask", "q", "-c", ask_file(tmp_path)])
+    assert r.exit_code == 2 and "GOOGLE_API_KEY" in r.output, r.output
+    assert ask_backend.opened == [] and ask_backend.llm.prompts == []
+    assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize("problem,message", [
+    ("blank", "question"), ("llm", "llm block"), ("model", "model"),
+    ("package", "pip install -e"), ("blocks", "vector_store")])
+def test_ask_errors_exit_2(tmp_path, corpus, ask_backend, monkeypatch, problem, message):
+    from ragpipe.query import generate
+
+    config, question = ask_file(tmp_path), "q"
+    if problem == "blank":
+        question = "  "
+    elif problem == "llm":
+        config = ask_file(tmp_path, "")
+    elif problem == "model":
+        config = ask_file(tmp_path, "llm: {temperature: 0}\n")
+    elif problem == "package":
+        monkeypatch.setattr(generate, "_installed", lambda name: False)
+    else:
+        config = str(cfg_file(tmp_path, corpus))
+        Path(config).write_text(Path(config).read_text() + ANSWER_LLM)
+    r = runner.invoke(app, ["ask", question, "-c", config])
+    assert r.exit_code == 2 and message in r.output and "Traceback" not in r.output, r.output
+    assert ask_backend.opened == [] and ask_backend.llm.prompts == []
+
+
+def test_agent_cannot_reach_ask(tmp_path, corpus, monkeypatch):
+    from test_retrieve import INDEX_BLOCKS_FOR_AGENT, forbid_models
+
+    from ragpipe.agent.graph import graph as agent_graph
+    from ragpipe.query import generate, graph as query_graph
+
+    loaded = forbid_models(monkeypatch)
+    for module, name in ((query_graph, "ask"), (generate, "build_llm"),
+                         (generate, "answer_question"), (stores, "open_store")):
+        monkeypatch.setattr(module, name, lambda *a, **k: pytest.fail("an agent reached ask"))
+    monkeypatch.setenv("RAGPIPE_ALLOWED_ROOTS", str(tmp_path))
+    monkeypatch.setenv("RAGPIPE_DATA_ROOT", str(tmp_path / "data"))
+    payload = yaml.safe_load(INDEX_BLOCKS_FOR_AGENT + ANSWER_LLM)
+    payload |= {"ingestion": {"paths": [str(corpus)]}, "output_dir": str(tmp_path / "data" / "run")}
+
+    def send(body):
+        out = agent_graph.invoke({"messages": [{"role": "user", "content": json.dumps(body)}]})
+        return json.loads(out["messages"][-1].content)
+
+    assert send(payload)["status"] == "ok"
+    for stage in ("ask", "generate"):
+        assert send({**payload, "stages": [stage]})["status"] == "error"
+    assert loaded == [] and not (tmp_path / "data" / "run" / "usage.jsonl").exists()

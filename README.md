@@ -24,6 +24,7 @@ Put PDF, DOCX, Markdown, TXT or HTML files in `corpus/`, then:
 .venv/bin/ragpipe index  -c configs/legalbench.yaml     # sync chunks.jsonl to the index (see Indexing)
 .venv/bin/ragpipe search "What data is collected?" -c configs/legalbench.yaml   # see Search
 .venv/bin/ragpipe eval retrieval -c configs/legalbench.yaml   # see Retrieval evaluation
+.venv/bin/ragpipe ask "What data is collected?" -c configs/legalbench.yaml   # see Answers
 ```
 
 Options:
@@ -129,7 +130,7 @@ retrieval:           # optional; these are the defaults
 
 With `small_to_big`, the matching children are replaced by their parent, scored by its best
 child. The dense search covers the whole namespace, including what other output folders
-stored in it. Search is not traced.
+stored in it. `search` is not traced (`ask` is).
 
 ### Hybrid search and reranking
 
@@ -162,6 +163,59 @@ similarities; do not compare the other two with them.
 | dense, no reranking | cosine similarity |
 | hybrid, no reranking | reciprocal rank fusion: the sum of `1 / (60 + rank)` over both rankings |
 | either, with reranking | the reranker's own score, which can be negative |
+
+## Answers
+
+`ragpipe ask QUESTION -c CONFIG` searches as `search` does, sends the passages to Gemini and
+prints an answer with numbered citations. It takes `--set`, `--strategy`,
+`--search dense|hybrid` and `--rerank` / `--no-rerank`.
+
+**The question and the retrieved passages are sent to Google**, with each passage's title and
+path or URL. Do not use it on documents that may not leave your machine.
+
+1. Install the extra: `.venv/bin/pip install -e '.[index,rag]'`.
+2. Create a key in [Google AI Studio](https://aistudio.google.com) and add it to `.env` as
+   `GOOGLE_API_KEY=...`. Only this variable is read.
+3. Pick a current Flash-class model from the
+   [model list](https://ai.google.dev/gemini-api/docs/models) and add an `llm` block to your
+   config. There is no default model, and the configs in this repo have no `llm` block.
+
+```yaml
+llm:
+  model: <a-gemini-model-name>   # required
+  temperature: 0.1               # these are the defaults
+  max_output_tokens: 1024
+  max_retries: 5                 # after a 429, a 5xx or a network error, waiting 1, 2, 4... s
+  daily_request_cap: 300
+```
+
+Or add it for one run: `--set llm.model=<a-gemini-model-name>`.
+
+```bash
+.venv/bin/ragpipe ask "What data is collected?" -c configs/legalbench.yaml \
+    --set llm.model=<a-gemini-model-name>
+```
+
+**Citations.** `[n]` in the answer is the n-th passage given to the model, and the list below
+the answer shows the cited ones in the order first cited. A number that was not given is
+removed from the answer. An answer with no valid citation is followed by a note saying so. A
+citation shows which passage the model named, not that the passage supports the claim.
+
+**No answer.** The reply `not in the sources` means the passages do not hold the answer. If the
+search finds no passages, nothing is sent. If Gemini fails, blocks the prompt or the answer,
+or sends an empty, cut-off or malformed response, the command prints why and exits 1. Some
+models count their thinking towards `max_output_tokens`; raise it if answers are cut off.
+
+**Daily cap.** Every request sent counts towards `daily_request_cap`, retries and failed
+requests included. The day runs from 00:00 to 00:00 UTC, which is not when Google's own
+quotas reset. Requests are listed in `{output_dir}/usage.jsonl` with the time, model and
+token counts (`null` when unknown), and nothing else. The cap is per output folder, so
+configs with different `output_dir`s count separately, and deleting the file resets it. It
+limits requests, not money.
+
+The answer is printed once complete, not streamed, so that the citations can be checked
+first. With an `observability` block, the search, reranking and Gemini call appear in one
+Langfuse trace. Agents cannot ask questions.
 
 ## Retrieval evaluation
 
