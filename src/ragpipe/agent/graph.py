@@ -6,22 +6,20 @@ pipeline exactly as asked (no LLM) and replies with one JSON message.
 
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
-from contextlib import contextmanager
-from pathlib import Path
-from typing import Annotated, Any, Iterator, TypedDict
+from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from pydantic import ValidationError
 
-from ragpipe.agent.request import check_crawl, check_paths, message_text, parse_request
+from ragpipe.agent.request import STAGES, check_crawl, check_paths, message_text, parse_request
 from ragpipe.config import Config
 from ragpipe.graph.builder import run_pipeline, stored_run
 from ragpipe.graph.nodes import FAILING_STAGES
+from ragpipe.lock import BusyError, output_lock, output_locks  # noqa: F401
 
 log = logging.getLogger(__name__)
 
@@ -40,28 +38,12 @@ def _summarise(exc: ValidationError) -> str:
         f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}" for err in exc.errors())
 
 
-class BusyError(ValueError):
-    pass
-
-
-@contextmanager
-def output_lock(output_dir: Path) -> Iterator[None]:
-    """Exclusive, non-blocking lock so two callers never write the same output_dir."""
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    with open(output_dir / ".ragpipe.lock", "w") as fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise BusyError(f"output_dir {output_dir} is busy with another run; "
-                            "retry later or use another output_dir") from exc
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
-
-
 def _check(config: Config, stages: list[str]) -> None:
+    """Every request, and every stored run it resumes, must pass this."""
+    unknown = [stage for stage in stages if stage not in STAGES]
+    if unknown:  # "index" spends the owner's key and GPU
+        raise ValueError(f"stage(s) {unknown} are not allowed for agent calls; "
+                         f"allowed: {list(STAGES)}")
     check_paths(config)
     check_crawl(config, stages)
 
@@ -70,13 +52,16 @@ def handle_request(text: str) -> dict[str, Any]:
     try:
         request = parse_request(text)
         _check(request.config, request.stages)
+        folders = [request.config.output_dir]
         if request.resume is not None:
             # a resumed run executes its *stored* config, so that is what must pass the checks
             stored = stored_run(request.config.output_dir, request.resume)
             if stored is None:
                 raise ValueError(f"no run with id {request.resume!r} in {request.config.output_dir}")
-            _check(Config.model_validate(stored["config"]), stored.get("stages", []))
-        with output_lock(request.config.output_dir):
+            stored_config = Config.model_validate(stored["config"])
+            _check(stored_config, stored.get("stages", []))
+            folders.append(stored_config.output_dir)
+        with output_locks(*folders):
             state = run_pipeline(request.config, request.stages, run_id=request.resume,
                                  resume=request.resume is not None)
     except ValidationError as exc:

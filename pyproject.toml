@@ -24,10 +24,14 @@ dependencies = [
     "pydantic>=2",
     "pyyaml",
     "typer",
+    "python-dotenv",
 ]
 
 [project.optional-dependencies]
 tokens = ["transformers"]
+observability = ["langfuse>=5,<6"]
+index = ["langchain-huggingface", "sentence-transformers>=3", "langchain-pinecone", "langchain-classic", "greenlet"]
+chroma = ["langchain-chroma"]
 dev = ["pytest", "pytest-asyncio", "respx", "fpdf2", "python-docx", "langgraph-cli[inmem]"]
 
 [project.scripts]

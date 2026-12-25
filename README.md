@@ -1,7 +1,7 @@
 # ragpipe
 
-RAG pipeline, phase 1: ingest local files and crawled web pages, then chunk them with a
-strategy you choose. LangChain does the work inside each stage; LangGraph runs the stages
+RAG pipeline: ingest local files and crawled web pages, chunk them with a strategy you
+choose, and keep a vector index in sync with the chunks. LangChain does the work inside each stage; LangGraph runs the stages
 (files and web in parallel, then the chosen chunker, then validation) and checkpoints each
 run so a failed run can be resumed.
 
@@ -21,13 +21,15 @@ Put PDF, DOCX, Markdown, TXT or HTML files in `corpus/`, then:
 .venv/bin/ragpipe ingest -c configs/simple.yaml         # files only
 .venv/bin/ragpipe crawl  -c configs/simple.yaml         # web only (set crawling.seeds or sitemaps)
 .venv/bin/ragpipe chunk  -c configs/small_to_big.yaml   # re-chunk without re-reading sources
+.venv/bin/ragpipe index  -c configs/legalbench.yaml     # sync chunks.jsonl to the index (see Indexing)
 ```
 
 Options:
 
 - `--strategy recursive|small_to_big` switches strategy (params reset to that strategy's defaults).
 - `--set chunking.params.chunk_size=500` overrides any config value (repeatable).
-- `--resume <run_id>` continues a failed `run` from the last finished step.
+- `--resume <run_id>` continues a failed or paused `run` from the last finished step. Every
+  command prints its `run_id` first. A resumed run uses the config it was started with.
 
 ## Outputs (`data/`)
 
@@ -38,10 +40,104 @@ Options:
 | `chunks.jsonl` | chunks to embed (children for small_to_big) |
 | `parents.jsonl` | small_to_big parents, linked by `parent_id` |
 | `checkpoints.sqlite` | LangGraph run checkpoints |
+| `record_manager.db` | what this folder has stored in the index |
+| `chroma/` | the local index, with `vector_store.provider: chroma` |
 
 Exit codes: `0` ok (problems with single files or pages are printed as warnings), `1` chunk
-validation failed or a whole source produced nothing (its previous output is kept),
-`2` bad config or nothing to chunk yet.
+validation failed, a whole source produced nothing (its previous output is kept), or the
+index was not updated, `2` bad config, missing key or package, or nothing to chunk or index
+yet, `3` another run is using the same `output_dir`.
+
+## Indexing
+
+With `embedding` and `vector_store` blocks in the config, `ragpipe run` ends by syncing the
+chunks to a vector index, and `ragpipe index` does only that step: it reads the existing
+`chunks.jsonl` and does not ingest, crawl or chunk. Chunks are embedded on your machine. Only
+new or changed chunks are embedded, and vectors whose chunks are gone are deleted.
+`configs/legalbench.yaml` and `configs/wikipedia.yaml` have these blocks, so `run` on them
+needs the setup below; `ingest` and `chunk` do not.
+
+```bash
+.venv/bin/pip install -e '.[index]'    # add ,chroma for a local index without an account
+```
+
+```yaml
+embedding:
+  provider: huggingface
+  model: Qwen/Qwen3-Embedding-0.6B
+vector_store:
+  provider: pinecone     # default; or chroma, stored in output_dir/chroma
+  index: ragpipe
+```
+
+Put your Pinecone key in `.env` (gitignored) in the folder you run `ragpipe` from, or export it:
+
+```
+PINECONE_API_KEY=...
+```
+
+**Indexing uses your Pinecone account.** It creates the index if it is missing and writes to
+it. So does the Pinecone test (`pytest -m network`), which creates an index named
+`ragpipe-test-<random>` and deletes it again. ragpipe never writes to an index it did not
+create.
+
+On a small GPU, `--set embedding.batch_size=8` helps. If the GPU runs out of memory anyway,
+embedding continues on the CPU.
+
+**Namespaces.** Each chunking strategy has its own namespace, `recursive` or `small_to_big`,
+taken from the chunks. Set `namespace_from_strategy: false` and `namespace` to choose one.
+Output folders can share a namespace: each deletes only its own vectors.
+
+**Large deletions.** If the index would lose more than half of this folder's chunks, a run in
+a terminal pauses and asks; the default is no. A yes counts only for the numbers shown. With
+no answer (Ctrl+C or end of input) nothing is deleted and the run stays paused: answer it
+with `ragpipe run -c CONFIG --resume <run_id>`, or run the command again. A run without a
+terminal never waits: it fails and leaves the index unchanged. For unattended runs where a
+large deletion is expected, set `vector_store.allow_shrink: true`. Zero chunks are always
+refused.
+
+**Copying or moving an output folder.** `record_manager.db` remembers which folder it belongs
+to. A moved folder takes over: its next run stores the vectors again and deletes the old
+ones. A copy is refused while the original still has its records, because indexing it would
+delete the original's vectors. To index the copy, delete `record_manager.db` in the copy and
+run again; that run only adds vectors. With Chroma, delete the copied `chroma` folder too, or
+the copy's index keeps the original's entries beside its own.
+
+## Tracing with Langfuse (optional)
+
+Command-line runs can be traced in [Langfuse](https://langfuse.com), one step per graph node.
+
+1. Create a free project at <https://cloud.langfuse.com>.
+2. Add its three variables to `.env` (gitignored) in the folder you run `ragpipe` from, or
+   export them. Exported variables win over `.env`.
+
+   ```
+   LANGFUSE_PUBLIC_KEY=...
+   LANGFUSE_SECRET_KEY=...
+   LANGFUSE_BASE_URL=...   # the region URL shown with the keys
+   ```
+
+3. Install the extra and add the block to your config:
+
+   ```bash
+   .venv/bin/pip install -e '.[observability]'
+   ```
+
+   ```yaml
+   observability:
+     environment: development   # default
+     capture_content: true      # default
+   ```
+
+**What is sent:** each step's inputs and outputs (config, file paths, counts, warnings, and
+for model calls the question, retrieved text and answer), the `run_id`, the model, token
+counts, timings, scores and error messages. With `capture_content: false`, text in inputs,
+outputs, step metadata and error messages is replaced by `[masked]`; use this before
+indexing private documents. The values of `LANGFUSE_SECRET_KEY`, `PINECONE_API_KEY` and
+`GOOGLE_API_KEY` are removed from traces either way.
+
+Tracing never fails a run: with missing keys or Langfuse unreachable you get one warning.
+Agent calls (below) are never traced. Without the block, `langfuse` is not loaded.
 
 ## Chunking strategies
 
@@ -60,7 +156,7 @@ to a host, retries 5xx errors. Sitemaps must be plain XML (`.gz` is not supporte
 
 ```bash
 .venv/bin/pytest            # offline suite
-.venv/bin/pytest -m network # tests that download the tokenizer
+.venv/bin/pytest -m network # downloads models; with PINECONE_API_KEY, uses your Pinecone account
 ```
 
 ## Agent (A2A): let other agents call the pipeline
@@ -95,6 +191,8 @@ Reply:
   separated by `:`). Symlinks that lead outside a folder are skipped.
 - `output_dir` must be a subfolder of `RAGPIPE_DATA_ROOT` (default `./data`), e.g. `./data/my-run`.
   Two calls on the same `output_dir` at once: the second gets `error: ... busy`.
+- Agents run `ingest`, `crawl` and `chunk` only. They cannot index, even with `embedding` and
+  `vector_store` blocks in the payload, and cannot resume a run that includes indexing.
 - Crawling is off for agents until you set `RAGPIPE_ALLOWED_HOSTS` (e.g. `docs.example.com,example.org`);
   seeds, sitemaps and `allowed_domains` must be within those hosts, and `respect_robots` stays on.
 - `resume` re-checks the stored run's config against the same limits. A run_id works like a

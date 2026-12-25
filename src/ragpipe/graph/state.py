@@ -18,5 +18,7 @@ class PipelineState(TypedDict, total=False):
     documents_path: str
     chunks_path: str
     parents_path: str | None
+    can_ask: bool  # whether a person can answer an approval pause
+    approved_count: int | None  # the chunk count a person accepted a shrink to
     counts: Annotated[dict[str, int], merge_counts]
     errors: Annotated[list[dict], operator.add]

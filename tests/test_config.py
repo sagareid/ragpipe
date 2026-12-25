@@ -1,5 +1,9 @@
-import pytest
+import json
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 from pydantic import ValidationError
 from ragpipe.config import load_config, apply_overrides, SmallToBigParams, RecursiveParams
 
@@ -74,3 +78,81 @@ def test_tokens_requires_transformers(tmp_path, monkeypatch):
     monkeypatch.setattr(config_module, "find_spec", lambda name: None)
     with pytest.raises(ValidationError, match=r"pip install -e '\.\[tokens\]'"):
         load_config(write(tmp_path, "chunking: {length_fn: tokens}"))
+
+
+INDEX_BLOCKS = "embedding: {provider: huggingface, model: Qwen/Qwen3-Embedding-0.6B}\nvector_store: {}\n"
+
+
+def test_phase1_config_has_no_index():
+    cfg = load_config(Path(__file__).parents[1] / "configs" / "simple.yaml")
+    assert cfg.embedding is None and cfg.vector_store is None
+
+
+def test_embedding_defaults(tmp_path):
+    cfg = load_config(write(tmp_path, INDEX_BLOCKS))
+    assert cfg.embedding.provider == "huggingface"
+    assert cfg.embedding.model == "Qwen/Qwen3-Embedding-0.6B"
+    assert cfg.embedding.device == "auto"
+    assert cfg.embedding.batch_size == 16
+    assert cfg.embedding.max_seq_length == 512
+    store = cfg.vector_store
+    assert (store.provider, store.index) == ("pinecone", "ragpipe")
+    assert store.namespace_from_strategy is True and store.namespace is None
+    assert (store.cloud, store.region) == ("aws", "us-east-1")
+    assert store.allow_shrink is False
+
+
+@pytest.mark.parametrize("block", [
+    "embedding: {provider: huggingface, model: m}",
+    "vector_store: {}",
+])
+def test_index_blocks_go_together(tmp_path, block):
+    with pytest.raises(ValidationError, match="embedding and vector_store must be set together"):
+        load_config(write(tmp_path, block))
+
+
+@pytest.mark.parametrize("name", ["My_Index", "", "a" * 46, "ragpipe\n"])
+def test_index_name_rule(tmp_path, name):
+    with pytest.raises(ValidationError, match="index"):
+        load_config(write(tmp_path, INDEX_BLOCKS), overrides=[f"vector_store.index={json.dumps(name)}"])
+    assert load_config(write(tmp_path, INDEX_BLOCKS),
+                       overrides=[f"vector_store.index={'a' * 45}"]).vector_store.index == "a" * 45
+
+
+@pytest.mark.parametrize("namespace", ["", ", namespace: ''"])
+def test_fixed_namespace_required(tmp_path, namespace):
+    text = INDEX_BLOCKS.replace("vector_store: {}",
+                                f"vector_store: {{namespace_from_strategy: false{namespace}}}")
+    with pytest.raises(ValidationError, match="namespace is required"):
+        load_config(write(tmp_path, text))
+
+
+@pytest.mark.parametrize("block,key", [("embedding", "batch_sise"), ("vector_store", "regon")])
+def test_unknown_index_key_rejected(tmp_path, block, key):
+    with pytest.raises(ValidationError, match=rf"{block}\.{key}"):
+        load_config(write(tmp_path, INDEX_BLOCKS), overrides=[f"{block}.{key}=1"])
+
+
+def test_loading_index_config_imports_no_index_packages(tmp_path):
+    script = (
+        "import importlib.util, sys\n"
+        "heavy = ('torch', 'sentence_transformers', 'pinecone', 'chroma', 'chromadb',\n"
+        "         'langchain_huggingface', 'langchain_pinecone', 'langchain_chroma')\n"
+        "seen = []\n"
+        "real = importlib.util.find_spec\n"
+        "importlib.util.find_spec = lambda n, *a: seen.append(n) or real(n, *a)\n"
+        "from ragpipe.config import load_config\n"
+        "for provider in ('pinecone', 'chroma'):\n"
+        "    load_config(sys.argv[1], overrides=[f'vector_store.provider={provider}'])\n"
+        "bad = [n for n in [*sys.modules, *seen] if n.split('.')[0] in heavy]\n"
+        "assert not bad, bad\n"
+    )
+    path = write(tmp_path, INDEX_BLOCKS)
+    subprocess.run([sys.executable, "-c", script, str(path)], check=True)
+
+
+@pytest.mark.parametrize("key", ["batch_size", "max_seq_length"])
+@pytest.mark.parametrize("value", [0, -1])
+def test_embedding_sizes_must_be_positive(tmp_path, key, value):
+    with pytest.raises(ValidationError, match=rf"embedding\.{key}"):
+        load_config(write(tmp_path, INDEX_BLOCKS), overrides=[f"embedding.{key}={value}"])

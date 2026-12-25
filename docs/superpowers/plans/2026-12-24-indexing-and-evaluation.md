@@ -121,9 +121,9 @@ This comes first so that every later stage is traced from its first run.
 - `Tracer.callbacks: list`, empty when tracing is off, and `Tracer.client`, the Langfuse client or `None`
 - `run_pipeline(..., callbacks: Sequence = ())`
 
-- [ ] Step 1: Create the branch and copy this plan into `docs/`.
-- [ ] Step 2: Install with `.venv/bin/pip install -e '.[dev,tokens,observability]'`. Confirm the names the Langfuse docs give: `from langfuse import get_client`, `from langfuse.langchain import CallbackHandler`, `client.flush()`.
-- [ ] Step 3: Write failing tests with a fake client:
+- [x] Step 1: Create the branch and copy this plan into `docs/`.
+- [x] Step 2: Install with `.venv/bin/pip install -e '.[dev,tokens,observability]'`. Confirm the names the Langfuse docs give: `from langfuse import get_client`, `from langfuse.langchain import CallbackHandler`, `client.flush()`.
+- [x] Step 3: Write failing tests with a fake client:
   - `test_off_without_config`: Langfuse is not even imported.
   - `test_missing_keys_warn_once`: the run continues.
   - `test_flush_after_error`
@@ -131,9 +131,9 @@ This comes first so that every later stage is traced from its first run.
   - `test_capture_content_off`: question, passage and answer text are masked. Model, tokens, timing and scores remain.
   - `test_secrets_never_in_trace`: fake key values appear in no recorded payload.
   - `test_pipeline_run_traced`: `ragpipe run` passes the callbacks to the graph, and the trace carries the `run_id`.
-- [ ] Step 4: Run the file, expect a fail. Implement. Call `load_dotenv(override=False)` in the CLI. Only the CLI turns tracing on, so agent calls stay untraced.
-- [ ] Step 5: README: create a free Langfuse project, add its three variables to `.env`, and what data is sent.
-- [ ] Step 6: Run `.venv/bin/pytest -q`, expect a pass. With the user's keys, run `configs/legalbench.yaml` with an `observability` block and check that each graph node appears in Langfuse. Commit `feat: langfuse tracing`.
+- [x] Step 4: Run the file, expect a fail. Implement. Call `load_dotenv(override=False)` in the CLI. Only the CLI turns tracing on, so agent calls stay untraced.
+- [x] Step 5: README: create a free Langfuse project, add its three variables to `.env`, and what data is sent.
+- [x] Step 6: Run `.venv/bin/pytest -q`, expect a pass. With the user's keys, run `configs/legalbench.yaml` with an `observability` block and check that each graph node appears in Langfuse. Commit `feat: langfuse tracing`.
 
 ### Task 1: Config and dependencies
 
@@ -144,18 +144,18 @@ This comes first so that every later stage is traced from its first run.
 - `VectorStoreConfig`: `provider: Literal["pinecone","chroma"] = "pinecone"`, `index: str = "ragpipe"`, `namespace_from_strategy: bool = True`, `namespace: str | None = None`, `cloud = "aws"`, `region = "us-east-1"`, `allow_shrink: bool = False`
 - `Config.embedding` and `Config.vector_store`, both `None` by default
 
-- [ ] Step 1: Confirm you are on `feat/indexing-and-evaluation`.
-- [ ] Step 2: Write failing tests:
+- [x] Step 1: Confirm you are on `feat/phase-2-indexing`.
+- [x] Step 2: Write failing tests:
   - `test_phase1_config_has_no_index`: `configs/simple.yaml` loads and both fields are `None`.
   - `test_embedding_defaults`: the values in Global Constraints, and `batch_size == 16`.
   - `test_index_blocks_go_together`: only one block raises "embedding and vector_store must be set together".
   - `test_index_name_rule`: `My_Index` raises. The rule is `^[a-z0-9-]{1,45}$`.
   - `test_fixed_namespace_required`: `namespace_from_strategy: false` without `namespace` raises.
-- [ ] Step 3: Run `.venv/bin/pytest tests/test_config.py -q`. Expected: the new tests fail.
-- [ ] Step 4: Implement the models. Do not check for installed packages here: phase 1 commands must still load these configs.
-- [ ] Step 5: Add dependencies. Extra `index`: `langchain-huggingface`, `sentence-transformers>=3`, `langchain-pinecone`, `langchain-classic`, `greenlet`. Extra `chroma`: `langchain-chroma`.
-- [ ] Step 6: Run `.venv/bin/pip install -e '.[dev,tokens,index]'` in the background (torch is large). Then `.venv/bin/python -c "from langchain_classic.indexes import SQLRecordManager"` must print nothing.
-- [ ] Step 7: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: embedding and vector store config`.
+- [x] Step 3: Run `.venv/bin/pytest tests/test_config.py -q`. Expected: the new tests fail.
+- [x] Step 4: Implement the models. Do not check for installed packages here: phase 1 commands must still load these configs.
+- [x] Step 5: Add dependencies. Extra `index`: `langchain-huggingface`, `sentence-transformers>=3`, `langchain-pinecone`, `langchain-classic`, `greenlet`. Extra `chroma`: `langchain-chroma`.
+- [x] Step 6: Run `.venv/bin/pip install -e '.[dev,tokens,index]'` in the background (torch is large). Then `.venv/bin/python -c "from langchain_classic.indexes import SQLRecordManager"` must print nothing.
+- [x] Step 7: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: embedding and vector store config`.
 
 ### Task 2: Embedder and chunk preparation
 
@@ -168,21 +168,21 @@ This comes first so that every later stage is traced from its first run.
 - `class IndexingError(ValueError)` in `prepare.py`
 - `prepare_chunks(chunks: list[Document], parents: list[Document]) -> list[Document]`
 
-- [ ] Step 1: Write failing embedder tests:
+- [x] Step 1: Write failing embedder tests:
   - `test_oom_moves_to_cpu`: `torch.cuda.OutOfMemoryError` on `cuda` returns vectors from the CPU build, and `.device == "cpu"`.
   - `test_other_errors_propagate`
   - `test_auto_without_cuda_is_cpu`
   - `test_cuda_requested_but_missing`: raises `ValueError`.
   - `test_real_model` (network): 1024 dims, unit length.
-- [ ] Step 2: Write failing preparation tests:
+- [x] Step 2: Write failing preparation tests:
   - `test_fetch_time_does_not_change_output`: chunks that differ only in `fetched_at` give equal output.
   - `test_parent_text_attached`: a child gets `parent_text` and `parent_start_index` (Task 8 and Task 9 need the position).
   - `test_missing_parent`: `IndexingError` names the `chunk_id`.
   - `test_metadata_types`: `{"a": None, "b": {"x": 1}, "c": [1, 2], "d": 3}` becomes `{"b": '{"x": 1}', "c": ["1", "2"], "d": 3}`.
   - `test_oversized_metadata`: metadata plus chunk text over 40,960 UTF-8 bytes raises `IndexingError` with the `chunk_id`.
-- [ ] Step 3: Run both files. Expected: they fail because the modules are missing.
-- [ ] Step 4: Implement. Import torch lazily. Normalize embeddings, set `max_seq_length` on the underlying model, and use the model's `query` prompt for queries only. Check the argument names in the installed package.
-- [ ] Step 5: Run both files, expect a pass. Run `test_real_model` once. Commit `feat: local embedder and vector-store-safe chunk metadata`.
+- [x] Step 3: Run both files. Expected: they fail because the modules are missing.
+- [x] Step 4: Implement. Import torch lazily. Normalize embeddings, set `max_seq_length` on the underlying model, and use the model's `query` prompt for queries only. Check the argument names in the installed package.
+- [x] Step 5: Run both files, expect a pass. Run `test_real_model` once. Commit `feat: local embedder and vector-store-safe chunk metadata`.
 
 ### Task 3: Vector stores
 
@@ -196,7 +196,7 @@ This comes first so that every later stage is traced from its first run.
 
 A new index is tagged with `embedding_model` (`/` replaced by `_`) and a random `generation`. `record_namespace` is `pinecone/{index}/{generation}/{namespace}`, so a recreated index never matches old records.
 
-- [ ] Step 1: Write failing tests with a fake `pc` that records calls:
+- [x] Step 1: Write failing tests with a fake `pc` that records calls:
   - `test_creates_index`: serverless, `aws`, `us-east-1`, `cosine`, dimension 1024, both tags.
   - `test_existing_index_reused`: no create call, and the same generation is returned.
   - `test_other_model_or_dimension_rejected`: the message says to use a new `vector_store.index`.
@@ -204,10 +204,10 @@ A new index is tagged with `embedding_model` (`/` replaced by `_`) and a random 
   - `test_missing_key`: "PINECONE_API_KEY is not set (add it to .env)".
   - `test_missing_package`: the message names `pip install -e '.[index]'`.
   - `test_chroma_namespaces_separate`: uses `pytest.importorskip("langchain_chroma")`.
-- [ ] Step 2: Run the file. Expected: it fails.
-- [ ] Step 3: Implement. Get the dimension by embedding a probe string. Chroma uses collection `{index}-{namespace}` in `{output_dir}/chroma` and keeps its generation in a file there.
-- [ ] Step 4: Run the file, expect a pass. Add `test_pinecone_roundtrip` (network), which creates and deletes its own `ragpipe-test-<random>` index.
-- [ ] Step 5: Commit `feat: pinecone and chroma vector stores`.
+- [x] Step 2: Run the file. Expected: it fails.
+- [x] Step 3: Implement. Get the dimension by embedding a probe string. Chroma uses collection `{index}-{namespace}` in `{output_dir}/chroma` and keeps its generation in a file there.
+- [x] Step 4: Run the file, expect a pass. Add `test_pinecone_roundtrip` (network), which creates and deletes its own `ragpipe-test-<random>` index.
+- [x] Step 5: Commit `feat: pinecone and chroma vector stores`.
 
 ### Task 4: Incremental sync
 
@@ -218,7 +218,7 @@ A new index is tagged with `embedding_model` (`/` replaced by `_`) and a random 
 - Produces `IndexResult(added: int, skipped: int, deleted: int, namespace: str)` and `run_indexing(cfg: Config, out_dir: Path, approved_count: int | None = None) -> IndexResult`.
 - Produces `Shrink(recorded: int, new: int, namespace: str)` and `check_shrink(cfg: Config, out_dir: Path) -> Shrink | None`. It reads only the chunks, the local records and the index tags, so it does not load the model.
 
-- [ ] Step 1: Write failing tests with `InMemoryVectorStore` and `DeterministicFakeEmbedding(size=8)` patched into the registries:
+- [x] Step 1: Write failing tests with `InMemoryVectorStore` and `DeterministicFakeEmbedding(size=8)` patched into the registries:
   - `test_first_run_adds_all`, then `test_rerun_is_noop` (added 0, deleted 0).
   - `test_edited_doc_only`: only that document's chunks are added and deleted.
   - `test_removed_source_deleted`
@@ -227,9 +227,9 @@ A new index is tagged with `embedding_model` (`/` replaced by `_`) and a random 
   - `test_recreated_index_reembeds`: a new generation gives `added == n`.
   - `test_namespace_from_chunks`: recursive chunks go to `recursive` even if the config now says `small_to_big`.
   - `test_missing_chunks_file`: `FileNotFoundError` says to run `ragpipe chunk` first.
-- [ ] Step 2: Run the file. Expected: it fails.
-- [ ] Step 3: Implement with `index(docs, rm, store, cleanup="full", source_id_key="source", key_encoder="sha256")`. The record manager is `sqlite:///{out_dir}/record_manager.db`. Run the guard before any write.
-- [ ] Step 4: Run the file, expect a pass. Commit `feat: incremental index sync with shrink guard`.
+- [x] Step 2: Run the file. Expected: it fails.
+- [x] Step 3: Implement with `index(docs, rm, store, cleanup="full", source_id_key="source", key_encoder="sha256")`. The record manager is `sqlite:///{out_dir}/record_manager.db`. Run the guard before any write.
+- [x] Step 4: Run the file, expect a pass. Commit `feat: incremental index sync with shrink guard`.
 
 Records are kept per `output_dir`, so LegalBench and Wikipedia can share a namespace without deleting each other's vectors.
 
@@ -248,7 +248,7 @@ The graph becomes `validate → approve_index → embed_index → END`. `approve
 - `output_lock` and `BusyError`, moved to `ragpipe/lock.py` and still importable from `ragpipe.agent.graph`
 - CLI command `ragpipe index`; `run` adds the `index` stage only when `vector_store` is set
 
-- [ ] Step 1: Write failing graph tests:
+- [x] Step 1: Write failing graph tests:
   - `test_topology` includes `approve_index` and `embed_index`.
   - `test_shrink_approved`: the pause reports the recorded and new counts. After yes, the index shrinks.
   - `test_shrink_declined`: after no, `index_failed` is reported and the vectors are unchanged.
@@ -259,7 +259,7 @@ The graph becomes `validate → approve_index → embed_index → END`. `approve
   - `test_validation_errors_block_index`
   - `test_index_only_reuses_chunks`
   - `test_resume_after_index_failure`: chunking does not run again.
-- [ ] Step 2: Write failing CLI and agent tests:
+- [x] Step 2: Write failing CLI and agent tests:
   - `test_missing_key_fails_before_ingest`: exit 2, and no documents are written.
   - `test_index_without_vector_store`: exit 2 with a clear message.
   - `test_shrink_guard_exit_1`: for a non-interactive run, for a declined one, and for a paused run resumed without a terminal.
@@ -267,13 +267,13 @@ The graph becomes `validate → approve_index → embed_index → END`. `approve
   - `test_cli_busy_exit_3`: another run holds the lock on the same `output_dir`.
   - `test_traceback_hides_key`: an unexpected error never prints a fake key value.
   - `test_agent_rejects_index_stage` and `test_agent_cannot_resume_index_run`
-- [ ] Step 3: Run the three files. Expected: the new tests fail.
-- [ ] Step 4: Implement the graph. `IndexingError` becomes an `index_failed` error. Other exceptions propagate after `RetryPolicy(max_attempts=3)`.
-- [ ] Step 5: Implement the CLI. Create the `run_id` in `_execute`, print it before the pipeline starts and pass it to `run_pipeline`; today a crashed run never shows it. Pass `approve` (a yes/no prompt, default no) only when stdin is a terminal. Also add `check_index_ready` before the pipeline starts, `output_lock` around it, and `pretty_exceptions_show_locals=False` on the Typer app.
-- [ ] Step 6: Implement the agent check: `_check` rejects any stage outside `STAGES`, including stages of a stored run.
-- [ ] Step 7: Document `.env` setup, `ragpipe index`, namespaces, the approval pause, `allow_shrink` (for unattended runs) and exit code 3 in the README.
-- [ ] Step 8: Add `embedding`, `vector_store` and `observability` blocks to `configs/legalbench.yaml` and `configs/wikipedia.yaml`, using index `ragpipe`.
-- [ ] Step 9: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: embed_index node and ragpipe index command`.
+- [x] Step 3: Run the three files. Expected: the new tests fail.
+- [x] Step 4: Implement the graph. `IndexingError` becomes an `index_failed` error. Other exceptions propagate after `RetryPolicy(max_attempts=3)`.
+- [x] Step 5: Implement the CLI. Create the `run_id` in `_execute`, print it before the pipeline starts and pass it to `run_pipeline`; today a crashed run never shows it. Pass `approve` (a yes/no prompt, default no) only when stdin is a terminal. Also add `check_index_ready` before the pipeline starts, `output_lock` around it, and `pretty_exceptions_show_locals=False` on the Typer app.
+- [x] Step 6: Implement the agent check: `_check` rejects any stage outside `STAGES`, including stages of a stored run.
+- [x] Step 7: Document `.env` setup, `ragpipe index`, namespaces, the approval pause, `allow_shrink` (for unattended runs) and exit code 3 in the README.
+- [x] Step 8: Add `embedding`, `vector_store` and `observability` blocks to `configs/legalbench.yaml` and `configs/wikipedia.yaml`, using index `ragpipe`.
+- [x] Step 9: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: embed_index node and ragpipe index command`.
 - [ ] Step 10: Live check, which needs the user's key in `.env`:
   - `ragpipe index -c configs/legalbench.yaml` reports `index_added: 1224` with the current data.
   - The same command again reports 0 added and 0 deleted.

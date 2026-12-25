@@ -18,3 +18,13 @@ chunking:
   length_fn: tokens
   params: {parent_chunk_size: 1024, parent_overlap: 0, child_chunk_size: 256, child_overlap: 32}
 output_dir: ./data/wikipedia
+
+embedding:
+  provider: huggingface
+  model: Qwen/Qwen3-Embedding-0.6B
+
+vector_store:
+  index: ragpipe
+
+observability:
+  environment: development
