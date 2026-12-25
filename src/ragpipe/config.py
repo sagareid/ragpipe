@@ -160,6 +160,14 @@ class RetrievalConfig(_Model):
     filter: dict[str, str] = {}  # metadata every chunk must match
 
 
+class EvaluationConfig(_Model):
+    benchmarks: list[Path] = Field(min_length=1)  # LegalBench-RAG JSON files
+    corpus_root: Path  # the folder their file_path values start from
+    answer_sample: int = Field(50, ge=1)
+    seed: int = 7
+    judge_model: str | None = None
+
+
 class Config(_Model):
     ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
     crawling: CrawlingConfig = Field(default_factory=CrawlingConfig)
@@ -169,6 +177,7 @@ class Config(_Model):
     embedding: EmbeddingConfig | None = None
     vector_store: VectorStoreConfig | None = None
     retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
+    evaluation: EvaluationConfig | None = None
 
     @model_validator(mode="after")
     def _index_blocks(self) -> "Config":

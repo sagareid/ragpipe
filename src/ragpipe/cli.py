@@ -1,4 +1,4 @@
-"""ragpipe command line: ingest, crawl, chunk, run, index, search."""
+"""ragpipe command line: ingest, crawl, chunk, run, index, search, eval."""
 
 from __future__ import annotations
 
@@ -25,6 +25,9 @@ from ragpipe.observability import scrub, tracing
 # Local variables can hold keys, so tracebacks must not show them.
 app = typer.Typer(help="RAG pipeline: ingest files, crawl the web, chunk, index and search them.",
                   no_args_is_help=True, pretty_exceptions_show_locals=False)
+eval_app = typer.Typer(help="Measure quality against labelled questions.", no_args_is_help=True,
+                       pretty_exceptions_show_locals=False)
+app.add_typer(eval_app, name="eval")
 
 ConfigOpt = typer.Option(..., "--config", "-c", help="Path to the YAML config.")
 SetOpt = typer.Option(None, "--set", help="Override a config value, e.g. chunking.params.chunk_size=500 (repeatable).")
@@ -192,3 +195,57 @@ def search(question: str = typer.Argument(..., help="What to look for."), config
         typer.echo(f"{number}. {_printable(found.title)}  (score {found.score:.3f})")
         typer.echo(f"   {_printable(found.source)}")
         typer.echo(f"   {preview}")
+
+
+PROGRESS_EVERY = 50
+SKIPPED_SHOWN = 10
+
+
+def _progress(done: int, total: int) -> None:
+    if done % PROGRESS_EVERY == 0 or done == total:
+        typer.echo(f"searched {done}/{total} questions")
+
+
+def _scores(name: str, items: int, scores: dict) -> str:
+    values = "  ".join(f"{key} {scores[key]:.3f}" for key in ("recall", "precision", "hit", "mrr"))
+    return f"{name} ({items}): {values}"
+
+
+@eval_app.command("retrieval")
+def eval_retrieval(
+        config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt,
+        strategy: Optional[str] = StrategyOpt,
+        limit: Optional[int] = typer.Option(
+            None, "--limit", min=1,
+            help="Score a fixed sample of this many questions, from all benchmarks.")) -> None:
+    """Score search on labelled questions, with no LLM. Reads the index only."""
+    _load_env()
+    with _reported_errors():
+        from ragpipe.evaluation.legalbench import load_items
+        from ragpipe.evaluation.retrieval import (EvaluationStopped, evaluate, open_index,
+                                                  write_report)
+        from ragpipe.indexing.stores import check_index_ready
+
+        cfg = load_config(config, set_ or [], strategy=strategy)
+        check_index_ready(cfg)
+        items, skipped = load_items(cfg)  # before the model, so that bad input fails fast
+        try:
+            store = open_index(cfg)
+            report = evaluate(cfg, store, items, skipped, limit=limit, progress=_progress)
+        except EvaluationStopped as exc:
+            typer.echo(f"Error: {exc}")
+            raise typer.Exit(1)
+        path = write_report(report, cfg.output_dir)
+
+    if limit is not None:
+        typer.echo(f"\nThis run was limited to {limit} of {report['questions_scorable']} questions.")
+    typer.echo("")
+    typer.echo(_scores("overall", report["items"], report["averages"]["overall"]))
+    for name, scores in report["averages"]["benchmarks"].items():
+        typer.echo(_scores(name, scores["items"], scores))
+    typer.echo(f"skipped: {len(skipped)}")
+    for reason in skipped[:SKIPPED_SHOWN]:
+        typer.echo(f"  - {_printable(reason)}")
+    if len(skipped) > SKIPPED_SHOWN:
+        typer.echo(f"  ... and {len(skipped) - SKIPPED_SHOWN} more, listed in the report")
+    typer.echo(f"report: {path}")

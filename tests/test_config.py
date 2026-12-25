@@ -174,3 +174,24 @@ def test_retrieval_settings(tmp_path):
 def test_bad_retrieval(tmp_path, block):
     with pytest.raises(ValidationError, match="retrieval"):
         load_config(write(tmp_path, f"retrieval: {block}"))
+
+
+def test_evaluation_off_by_default(tmp_path):
+    assert load_config(write(tmp_path, "{}")).evaluation is None
+
+
+def test_evaluation_defaults(tmp_path):
+    p = write(tmp_path, "evaluation: {benchmarks: [no/such.json], corpus_root: no/such}")
+    e = load_config(p).evaluation  # loading opens neither path
+    assert (e.answer_sample, e.seed, e.judge_model) == (50, 7, None)
+    assert [str(b) for b in e.benchmarks] == ["no/such.json"]
+
+
+@pytest.mark.parametrize("block", [
+    "{corpus_root: c}", "{benchmarks: [], corpus_root: c}", "{benchmarks: [a.json]}",
+    "{benchmarks: [a.json], corpus_root: c, answer_sample: 0}",
+    "{benchmarks: [a.json], corpus_root: c, typo: 1}",
+])
+def test_bad_evaluation(tmp_path, block):
+    with pytest.raises(ValidationError, match="evaluation"):
+        load_config(write(tmp_path, f"evaluation: {block}"))

@@ -25,3 +25,12 @@ vector_store:
 
 observability:
   environment: development
+
+retrieval:
+  filter: {source_type: txt}   # so that changing web pages cannot change the scores
+
+evaluation:
+  benchmarks:
+    - ./corpus/legalbenchrag/data/benchmarks/privacy_qa.json
+    - ./corpus/legalbenchrag/data/benchmarks/contractnli.json
+  corpus_root: ./corpus/legalbenchrag/data/corpus

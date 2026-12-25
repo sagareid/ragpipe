@@ -321,22 +321,22 @@ The graph becomes `validate → approve_index → embed_index → END`. `approve
 
 Recall and precision count overlapping characters, as LegalBench does. Overlapping retrieved passages are merged first, so recall cannot exceed 1. `hit` is 1 if any passage overlaps a labelled answer.
 
-- [ ] Step 1: Write failing dataset tests:
+- [x] Step 1: Write failing dataset tests:
   - `test_span_remapped_after_cleaning`: extra whitespace before the answer moves it, and the new position slices out the cleaned answer.
   - `test_repeated_text_uses_nearest`: if the answer text occurs twice, the occurrence nearest the original relative position wins.
   - `test_duplicate_file_uses_kept_copy`: matched by `content_hash`.
   - `test_file_not_indexed_is_skipped_with_reason`
   - `test_real_subset`, skipped if the corpus is absent: 1,171 items and nothing skipped.
-- [ ] Step 2: Write failing scoring tests, with hand-computed values:
+- [x] Step 2: Write failing scoring tests, with hand-computed values:
   - `test_exact_match`: recall 1, precision 1.
   - `test_half_overlap`: gold 0–100, retrieved 50–150 gives recall 0.5 and precision 0.5.
   - `test_overlapping_passages_not_double_counted`
   - `test_nothing_retrieved`: all scores 0.
   - `test_report_contents`: scores for every question, averages overall and per benchmark, item count, skipped count, chunking and retrieval settings, embedding model.
-- [ ] Step 3: Run both files, expect a fail. Implement.
-- [ ] Step 4: Add an `evaluation` block to `configs/legalbench.yaml` and set `retrieval.filter` to `{source_type: txt}`, so changing Wikipedia pages cannot affect the scores.
+- [x] Step 3: Run both files, expect a fail. Implement.
+- [x] Step 4: Add an `evaluation` block to `configs/legalbench.yaml` and set `retrieval.filter` to `{source_type: txt}`, so changing Wikipedia pages cannot affect the scores.
 - [ ] Step 5: Run `.venv/bin/pytest -q`, expect a pass. With the user's key, evaluate both strategies with `--limit 100`, then on all questions. Put the measured scores in the README.
-- [ ] Step 6: Commit `feat: retrieval evaluation on LegalBench`.
+- [x] Step 6: Commit `feat: retrieval evaluation on LegalBench`.
 
 ### Task 10: Hybrid search and reranking
 

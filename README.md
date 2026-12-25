@@ -23,6 +23,7 @@ Put PDF, DOCX, Markdown, TXT or HTML files in `corpus/`, then:
 .venv/bin/ragpipe chunk  -c configs/small_to_big.yaml   # re-chunk without re-reading sources
 .venv/bin/ragpipe index  -c configs/legalbench.yaml     # sync chunks.jsonl to the index (see Indexing)
 .venv/bin/ragpipe search "What data is collected?" -c configs/legalbench.yaml   # see Search
+.venv/bin/ragpipe eval retrieval -c configs/legalbench.yaml   # see Retrieval evaluation
 ```
 
 Options:
@@ -43,6 +44,7 @@ Options:
 | `checkpoints.sqlite` | LangGraph run checkpoints |
 | `record_manager.db` | what this folder has stored in the index |
 | `chroma/` | the local index, with `vector_store.provider: chroma` |
+| `eval/` | evaluation reports |
 
 Exit codes: `0` ok (problems with single files or pages are printed as warnings), `1` chunk
 validation failed, a whole source produced nothing (its previous output is kept), or the
@@ -122,6 +124,54 @@ retrieval:           # optional; these are the defaults
 With `small_to_big`, the matching children are replaced by their parent, scored by its best
 child. The search covers the whole namespace, including what other output folders stored in
 it. Search is not traced.
+
+## Retrieval evaluation
+
+`ragpipe eval retrieval -c CONFIG` searches the index with labelled questions and scores the
+passages it returns. No LLM is used. It needs what search needs, plus an `evaluation` block
+and the LegalBench-RAG data in `corpus/`:
+
+```yaml
+evaluation:
+  benchmarks:
+    - ./corpus/legalbenchrag/data/benchmarks/privacy_qa.json
+    - ./corpus/legalbenchrag/data/benchmarks/contractnli.json
+  corpus_root: ./corpus/legalbenchrag/data/corpus
+  seed: 7            # optional; picks the questions for --limit
+```
+
+`configs/legalbench.yaml` has this block, for 1,171 questions. Ingest, chunk and index first
+(`ragpipe run -c configs/legalbench.yaml`). The command takes `--set` and `--strategy`, as
+`search` does, and `--limit N`, which scores a sample of N questions taken from the
+benchmarks in turn. The same N and seed give the same questions, so two chunking strategies
+can be compared on them. To evaluate the other strategy, index it first:
+`ragpipe run -c configs/legalbench.yaml --strategy recursive`.
+
+Each labelled passage is found again in the cleaned text of `documents.jsonl`, and a file
+left out as a duplicate is scored against the copy that was kept. A question with a passage
+that cannot be found is skipped, never scored as zero; the command prints how many were
+skipped and why.
+
+Scores are between 0 and 1, averaged over questions, overall and for each benchmark:
+
+| Score | Meaning |
+|---|---|
+| `recall` | share of the labelled characters that are in the retrieved passages |
+| `precision` | share of the retrieved characters that are labelled |
+| `hit` | share of questions where any retrieved passage overlaps a labelled one |
+| `mrr` | 1 divided by the rank of the first passage that overlaps a labelled one, or 0 |
+
+Overlapping passages are merged first, so no character counts twice. `retrieval.k` and
+`retrieval.max_sources` change how much is retrieved, and with it recall and precision, so
+compare runs that use the same values.
+
+Reports go to `{output_dir}/eval/retrieval-<timestamp>.json`, with every question's scores,
+the skipped questions and the settings used. The chunking settings are the config's, so do
+not change them between indexing and evaluating. If the search fails partway (after retries
+for network errors), or the index does not match `documents.jsonl`, the command stops and
+writes no report. Agents cannot run evaluation.
+
+Measured results will be added here after the first full run.
 
 ## Tracing with Langfuse (optional)
 
