@@ -122,7 +122,7 @@ CLI (typer): `ragpipe ingest -c cfg.yaml`, `ragpipe crawl -c cfg.yaml`, `ragpipe
 - Graph tests: routing (files-only, web-only, both in parallel; each strategy routes to its node), `errors` reducer collects from both branches, resume from checkpoint after a forced failure in `chunk_*` skips re-ingestion. `graph.get_graph().draw_mermaid()` printed to confirm topology.
 - Manual end-to-end: `ragpipe run -c configs/simple.yaml` on a folder with one file of each type plus a small real site; inspect `data/chunks.jsonl`; then switch to `configs/small_to_big.yaml` and re-run only `ragpipe chunk` to confirm stages are independent.
 
-# Phase 2 — Embedding + Pinecone + scheduled incremental updates (planned, not built)
+# Phase 2 — Embedding + Pinecone + user-started incremental updates (planned, not built)
 
 Goal: $0 cost while learning (user has a Pinecone free account + API key; no OpenAI key; machine: 16 cores, ~7.6 GB RAM in WSL, NVIDIA GeForce MX570 A with 2 GB VRAM, usable from WSL via CUDA).
 
@@ -131,7 +131,7 @@ Goal: $0 cost while learning (user has a Pinecone free account + API key; no Ope
 - **Small-to-big parents:** parent text stored in each child's Pinecone metadata (`parent_text`, under the 40 KB/vector metadata limit for ~1K-token parents) → no separate docstore, stays stateless. Retrieval expands child → parent by reading that field.
 - **Incremental updates:** LangChain Indexing API `index(docs, record_manager, vector_store, cleanup="incremental", source_id_key="source")` with `SQLRecordManager` on local SQLite (`data/record_manager.db`). Unchanged chunks skipped; changed/removed sources' stale vectors deleted. Crawler sends ETag/If-Modified-Since to skip unchanged pages.
 - **Graph:** new node `embed_index` after `validate`; retry policy for Pinecone network errors.
-- **Schedule:** WSL `cron` running `ragpipe run` every 2h (also keeps the free index active vs. 7-day inactivity archiving). Later option: GitHub Actions cron, with the record-manager SQLite persisted (Actions cache or a free Postgres).
+- **Updates:** started by the user, from the demo page or with `ragpipe run`; nothing runs on a schedule. The demo page warns from day 5, because a free index is archived after 7 days of inactivity. Later option: GitHub Actions cron, with the record-manager SQLite persisted (Actions cache or a free Postgres).
 - **Secrets:** `PINECONE_API_KEY` in `.env` (gitignored), loaded with `python-dotenv`; GitHub Secrets later. Never logged or committed.
 - **Config additions:** `embedding: {provider: huggingface, model: Qwen/Qwen3-Embedding-0.6B, batch_size: 32}`, `vector_store: {provider: pinecone, index: ragpipe, namespace_from_strategy: true}`; local `chroma` provider kept as offline fallback.
 - **Verification:** first run embeds everything; immediate re-run reports ~0 added/0 deleted; edit one file → only its chunks re-embedded and old ones deleted; Pinecone console shows vectors in both namespaces.

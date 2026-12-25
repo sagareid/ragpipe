@@ -4,7 +4,7 @@
 
 **Goal:** Keep a Pinecone index in sync, answer questions from it with Gemini, and measure retrieval and answer quality, with every LLM call traced in Langfuse.
 
-**Architecture:** Phase 2 (Tasks 0–5) adds Langfuse tracing first, then embeds locally and syncs Pinecone through LangChain's Indexing API. A manual run pauses for your approval before a large deletion. Phase 3 (Tasks 8–13) adds dense or hybrid search, optional reranking, a LangGraph query graph (`search → rerank → generate`), `ragpipe eval`, and human review of the judge. Phase 4 (Tasks 6, 7, 14) adds conditional crawling, cron runs and a Streamlit demo. Retrieval is scored without an LLM against LegalBench's labelled answers. Answers are scored by code checks plus a Gemini judge, run as Langfuse experiments.
+**Architecture:** Phase 2 (Tasks 0–5) adds Langfuse tracing first, then embeds locally and syncs Pinecone through LangChain's Indexing API. A manual run pauses for your approval before a large deletion. Phase 3 (Tasks 8–13) adds dense or hybrid search, optional reranking, a LangGraph query graph (`search → rerank → generate`), `ragpipe eval`, and human review of the judge. Phase 4 (Tasks 6, 7, 14) adds conditional crawling, index updates started by the user and a Streamlit demo. Retrieval is scored without an LLM against LegalBench's labelled answers. Answers are scored by code checks plus a Gemini judge, run as Langfuse experiments.
 
 **Tech Stack:** the phase 1 stack plus `langchain-huggingface`, `sentence-transformers`, `langchain-pinecone`, `langchain-chroma` (optional), `langchain-classic` (`SQLRecordManager`), `greenlet`, `python-dotenv`, `rank-bm25`, `langchain-google-genai`, `langfuse` 5, `streamlit`.
 
@@ -37,12 +37,12 @@
 - *Quality check:* recall and precision for search; faithfulness, correctness and citations for answers.
 - *Your part:* add the Google key, choose the chunking strategy, search mode and reranking from the scores, review about 10 answers.
 
-**Phase 4: Automation and demo (Tasks 6, 7, 14).** Result: an index that updates itself, and something to show.
+**Phase 4: Updates and demo (Tasks 6, 7, 14).** Result: an index the user updates with one click or command, and something to show.
 - Task 6: crawling that skips unchanged pages
-- Task 7: a run every 2 hours
-- Task 14: a local Streamlit page (ask, compare searches, results), a 2-minute video, and a README that leads with the measured results
-- *Quality check:* a second scheduled run adds only changed pages, and every number shown comes from a saved report.
-- *Your part:* install the cron line, record the video.
+- Task 7: update the index on demand, with a recorded run status
+- Task 14: a local Streamlit page (ask, compare searches, results, update the index), a 2-minute video, and a README that leads with the measured results
+- *Quality check:* a second update adds only changed pages, and every number shown comes from a saved report.
+- *Your part:* start updates when you want them, record the video.
 
 **How it fits together**
 - Ingestion graph: `plan → ingest_files + crawl_web → merge_dedupe → chunk → validate → approve_index → embed_index`
@@ -64,6 +64,13 @@
 - **Cleanup mode is `full`; the spec says `incremental`.** Incremental never visits a source that has disappeared, so its vectors would stay forever. Each run passes the whole `chunks.jsonl`, so `full` is correct, with a guard against accidental wipes.
 - **`batch_size` is 16.** The spec's text says 8–16 for 2 GB of VRAM, but its config example says 32.
 - **`configs/wikipedia.yaml` is your untracked file.** Task 5 adds three blocks to it and commits it.
+- **Updates are started by the user, not by cron** (Tasks 7 and 14), from the demo page or with `ragpipe run`.
+- **One click runs everything:** load files, crawl, chunk, then index. Only changed chunks are embedded again.
+- **Nothing updates by itself.** The page shows when the index was last updated. The spec says a free Pinecone index is archived after 7 days without activity, which cron would have prevented, so the page warns from day 5.
+- **The user cannot type a URL, path or setting.** The button only runs configs named when the page is started, and the page stays on `127.0.0.1`.
+- **Large deletions still need approval.** The page shows the old and new chunk counts, and its approval covers that exact count only.
+- **Task 6 (skip unchanged pages) stays**, because it makes each click faster and kinder to Wikipedia.
+- **Updates may be slower while the page is open.** The page's own model can fill the 2 GB of VRAM, in which case the update falls back to the CPU (Task 2).
 - This replaces the two unexecuted Phase 2 drafts from 2026-12-20 and reuses their good parts.
 - **Not checked yet:** the constructor arguments of `HuggingFaceEmbeddings` and `PineconeVectorStore`. Task 1 installs both packages, and Tasks 2 and 3 check them there.
 - **Checked:** all 108 offline tests pass today. `langchain-pinecone` 0.3.0 and `langchain-chroma` 1.2.0 resolve in this venv. `SQLRecordManager` fails to import until `greenlet` is installed. The largest real chunk plus parent text is about 9 KB, against a 40 KB limit.
@@ -80,6 +87,7 @@
 - Langfuse must never break a run: missing keys or an outage give one warning, and the command continues.
 - Commit messages never mention Claude and have no co-author line. The user pushes.
 - Work on branch `feat/indexing-and-evaluation`. Stage files by name, never with `git add -A`.
+- No cron line, `scripts/scheduled_run.sh` or other scheduler.
 - Tests run offline. Tests that need internet, a model download or a key use `@pytest.mark.network`.
 
 ## Review Focus
@@ -89,6 +97,11 @@
 3. **An agent resumes a stored CLI run whose stages include `index`:** rejected, because it would use the owner's key. (Task 5, `test_agent_cannot_resume_index_run`)
 4. **Labelled file missing from the index because it duplicates another:** `contractnli/dhs-nda.txt` is such a file today. Its questions are scored against the kept copy, not counted as failures. (Task 9, `test_duplicate_file_uses_kept_copy`)
 5. **Gemini rate limits part of an evaluation:** the report shows how many questions failed. It never averages over the survivors in silence. (Task 12, `test_failed_items_reported`)
+6. **Double click, or a terminal run already going:** one run continues, and the page says it is busy. (Task 7, `test_busy_does_not_overwrite_status`; Task 14, `test_busy_message`)
+7. **Browser closed or refreshed mid-run:** the run continues and the page finds it again. (Task 14, `test_page_finds_running_update`)
+8. **Run killed, or WSL shut down:** the page says "interrupted" and allows a new run, not "running" forever. (Task 7, `test_dead_process_is_interrupted`)
+9. **Question asked after an update:** the answer uses the new chunks, not cached ones. (Task 14, `test_search_reloads_after_update`)
+10. **Chunks change between seeing the counts and approving:** the old approval is refused. (Task 7, `test_stale_approval_refused`)
 
 ---
 
@@ -220,7 +233,7 @@ Records are kept per `output_dir`, so LegalBench and Wikipedia can share a names
 
 ### Task 5: Graph, approval pause, CLI and agent safety
 
-The graph becomes `validate → approve_index → embed_index → END`. `approve_index` passes straight through unless the index would shrink by more than half. Then a manual run pauses with LangGraph's `interrupt()` and asks you. Cron and other non-interactive runs never pause: they fail safely and leave the index unchanged.
+The graph becomes `validate → approve_index → embed_index → END`. `approve_index` passes straight through unless the index would shrink by more than half. Then a manual run pauses with LangGraph's `interrupt()` and asks you. Runs started from the page and other non-interactive runs never pause: they fail safely and leave the index unchanged.
 
 **Files:** Create `src/ragpipe/lock.py`. Modify `src/ragpipe/graph/state.py`, `src/ragpipe/graph/nodes.py`, `src/ragpipe/graph/builder.py`, `src/ragpipe/cli.py`, `src/ragpipe/agent/graph.py`, `configs/legalbench.yaml`, `configs/wikipedia.yaml`, `README.md`. Test `tests/test_graph.py`, `tests/test_cli.py`, `tests/test_agent_graph.py`.
 
@@ -420,7 +433,7 @@ Scores per question:
 - [ ] Step 3: The same results go to `{out}/eval/answers-<timestamp>.json`, because the free Langfuse plan shows only 30 days. Each item keeps its Langfuse trace id, or `null`, for Task 13. Use low concurrency (2) to stay under Gemini's rate limits.
 - [ ] Step 4: Run `.venv/bin/pytest -q`, expect a pass.
 - [ ] Step 5: Live check with the user's keys: `--limit 3` first and read the cost in Langfuse. Then run 50 questions with plain dense search and 50 with the setup chosen in Task 10, and compare the two runs there.
-- [ ] Step 6: README: how to run and compare evaluations, what each score means, and the judge's limits. Evaluation is never part of the cron job. Commit `feat: answer evaluation with langfuse experiments`.
+- [ ] Step 6: README: how to run and compare evaluations, what each score means, and the judge's limits. Evaluation is never part of an index update. Commit `feat: answer evaluation with langfuse experiments`.
 
 ### Task 13: Human review of the judge
 
@@ -447,7 +460,7 @@ You score a few answers yourself, and the command reports how often the judge ag
 
 ---
 
-## Phase 4: Automation and demo
+## Phase 4: Updates and demo
 
 ### Task 6: Conditional crawling
 
@@ -470,24 +483,42 @@ You score a few answers yourself, and the command reports how often the judge ag
 - [ ] Step 3: Implement. Write `documents.web.jsonl` first, then the cache, atomically as in `write_jsonl`. The README says to delete `crawl_cache.json` to force a full refetch.
 - [ ] Step 4: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: skip unchanged pages when crawling`.
 
-### Task 7: Scheduled runs
+### Task 7: Run status and launcher
 
-**Files:** Create `scripts/scheduled_run.sh`. Modify `README.md`. Test `tests/test_scheduled_run.py`.
+**Files:** Create `src/ragpipe/runs.py`. Modify `src/ragpipe/cli.py`, `README.md`. Test `tests/test_runs.py`, `tests/test_cli.py`.
 
-- [ ] Step 1: Write failing tests that run the script with a stub command from `RAGPIPE_BIN`: `test_logs_output`, `test_busy_is_quiet_success` (stub exits 3, script exits 0), `test_failure_is_passed_on` (stub exits 1, script exits 1).
-- [ ] Step 2: Write `scripts/scheduled_run.sh CONFIG`: go to the repo root, run `${RAGPIPE_BIN:-.venv/bin/ragpipe} run -c CONFIG`, append to `data/logs/run-YYYY-MM-DD.log`. The CLI's own lock prevents overlapping runs. Run the tests, expect a pass.
-- [ ] Step 3: README: the crontab line `0 */2 * * * /home/seidn/lab/scripts/scheduled_run.sh configs/wikipedia.yaml`, how to start cron in WSL, and that it runs only while WSL is running. The user installs the crontab line.
-- [ ] Step 4: Live check with the user's key: run the script twice on `configs/wikipedia.yaml`. The second run adds chunks only for pages that changed.
-- [ ] Step 5: Run `.venv/bin/pytest -q`, then commit `feat: scheduled index updates`.
+**Interfaces:**
+- Consumes `output_lock`, `BusyError`, `run_indexing(..., approved_count)` and the early `run_id` from Tasks 4 and 5.
+- Produces `RunStatus(run_id: str, pid: int, started_at: str, finished_at: str | None, exit_code: int | None, counts: dict[str, int], errors: list[dict])`, with property `state: Literal["running", "ok", "failed", "interrupted"]`.
+- Produces `write_status(out_dir: Path, status: RunStatus) -> None` and `read_status(out_dir: Path) -> RunStatus | None`.
+- Produces `start_update(config: Path, approve_count: int | None = None) -> tuple[subprocess.Popen, Path]`: the process and its log file, `data/logs/run-<UTC time>.log`.
+- Produces CLI option `ragpipe index --approve-count N`, passed on as `approved_count`.
+
+- [ ] Step 1: Write failing tests in `tests/test_runs.py`:
+  - `test_status_round_trip`, and `test_corrupt_status_is_none`
+  - `test_dead_process_is_interrupted`: `finished_at` is `None` and the pid is gone.
+  - `test_start_update_command`: without a count it runs `[sys.executable, "-m", "ragpipe.cli", "run", "-c", CONFIG]`; with one, `index -c CONFIG --approve-count N`. It uses an argument list, no shell, `stdin=DEVNULL` and `start_new_session=True`.
+  - `test_finished_child_is_not_running`: a finished child process is reaped, so its pid does not look alive.
+- [ ] Step 2: Write failing tests in `tests/test_cli.py`:
+  - `test_run_writes_status`: running at the start; exit code, counts and errors at the end.
+  - `test_crash_writes_failed_status`: a node raises, giving `failed` with exit code 1.
+  - `test_busy_does_not_overwrite_status`: exit 3 leaves the running run's file unchanged.
+  - `test_stale_approval_refused`: `--approve-count 40` with 39 chunks exits 1 and leaves the vectors unchanged.
+- [ ] Step 3: Run both files. Expected: the new tests fail.
+- [ ] Step 4: Implement. Write the status only while holding `output_lock`, atomically (temp file, then rename). Reap the child with a daemon thread calling `wait()`. Add `if __name__ == "__main__": app()` to `cli.py`.
+- [ ] Step 5: README: how to update from the terminal, and that nothing runs automatically.
+- [ ] Step 6: Live check with the user's key: `ragpipe run -c configs/wikipedia.yaml` twice. The second run adds chunks only for pages that changed.
+- [ ] Step 7: Run `.venv/bin/pytest -q`, expect a pass. Commit `feat: run status and background index updates`.
 
 ### Task 14: Demo
 
-A local Streamlit page with three tabs, plus a recorded video for the README:
+A local Streamlit page with four tabs, plus a recorded video for the README:
 - **Ask:** a question gives a cited answer. Each citation opens the exact passage and its source.
 - **Compare:** one question under all four search setups, side by side.
 - **Results:** a table and chart of the measured scores.
+- **Update:** a button that updates the index, with progress, the last result and approval for large deletions.
 
-**Files:** Create `src/ragpipe/demo/__init__.py`, `src/ragpipe/demo/data.py`, `src/ragpipe/demo/app.py`, `docs/demo/saved_answers.json`, `docs/demo/script.md`, and screenshots in `docs/demo/`. Modify `pyproject.toml` (extra `demo`: `streamlit`), `src/ragpipe/cli.py`, `README.md`. Test `tests/test_demo.py`.
+**Files:** Create `src/ragpipe/demo/__init__.py`, `src/ragpipe/demo/data.py`, `src/ragpipe/demo/app.py`, `src/ragpipe/demo/update.py`, `docs/demo/saved_answers.json`, `docs/demo/script.md`, and screenshots in `docs/demo/`. Modify `pyproject.toml` (extra `demo`: `streamlit`), `src/ragpipe/cli.py`, `README.md`. Test `tests/test_demo.py`, `tests/test_demo_update.py`.
 
 **Interfaces:**
 - Consumes `ask`, `Searcher`, `Source`, `QAResult`, `UsageLog` and the reports from Tasks 9 and 12.
@@ -495,6 +526,9 @@ A local Streamlit page with three tabs, plus a recorded video for the README:
 - Produces `compare(question: str, cfg: Config, store: VectorStore) -> dict[str, list[Source]]`, with keys `dense`, `dense+rerank`, `hybrid`, `hybrid+rerank`.
 - Produces `showcase(dense: dict, other: dict) -> list[str]`: ids of questions that the other setup answers and dense search misses.
 - Produces CLI command `ragpipe demo -c CONFIG`, which serves on `127.0.0.1` only.
+- Consumes `read_status`, `start_update` and `check_shrink(cfg, out_dir) -> Shrink | None`.
+- Produces `render_update_tab(configs: list[Path]) -> None`.
+- `ragpipe demo -c CONFIG` gains a repeatable `--update-config PATH`. It defaults to `CONFIG`. For your setup: `ragpipe demo -c configs/legalbench.yaml --update-config configs/wikipedia.yaml`.
 
 - [ ] Step 1: Write failing tests, using Streamlit's `AppTest` for the page:
   - `test_example_uses_saved_answer`: clicking an example makes no Gemini call.
@@ -507,8 +541,19 @@ A local Streamlit page with three tabs, plus a recorded video for the README:
 - [ ] Step 2: Run the file, expect a fail. Implement. Load the models once per session with Streamlit's resource cache.
 - [ ] Step 3: Save answers for about 5 example questions. Pick one from `showcase` if there is one. If hybrid search never wins, say so and show the real result instead.
 - [ ] Step 4: Run `.venv/bin/pytest -q`, expect a pass. Open the page and try each tab.
-- [ ] Step 5: Write `docs/demo/script.md`, a 2-minute outline: the problem, a cited answer, the search comparison, the Langfuse trace, the results. The user records the video.
-- [ ] Step 6: Put these at the top of the README: one sentence on what the project does, the architecture diagram, the results table, screenshots and the video link. Every number comes from a saved report. Check that no screenshot shows a key or an email address.
-- [ ] Step 7: Commit `feat: demo page and project overview`.
+- [ ] Step 5: Write failing tests in `tests/test_demo_update.py` with `AppTest` and a stubbed `start_update`:
+  - `test_button_starts_one_update`, and `test_button_disabled_while_running`
+  - `test_page_finds_running_update`: a new session reads the status file.
+  - `test_busy_message`: exit code 2 or 3 shows the end of the log, not a traceback.
+  - `test_result_shows_counts`: added, skipped, deleted, finish time and any crawl errors.
+  - `test_shrink_needs_approval`: shows both counts, and approving calls `start_update(config, approve_count=<new>)`. With zero chunks there is no approve button.
+  - `test_update_disabled_without_pinecone_key`: gives the reason.
+  - `test_stale_index_warning`: shown at 5 days, not at 4.
+  - `test_search_reloads_after_update`
+- [ ] Step 6: Run the file, expect a fail. Implement the Update tab. Refresh the status every 2 seconds with a Streamlit fragment. Include each config's `finished_at` in the cache key for the store and the BM25 index, but not for the models.
+- [ ] Step 7: Run `.venv/bin/pytest -q`, expect a pass. Click the button on the real page, close the browser mid-run, and reopen it. Commit `feat: demo page with index updates`.
+- [ ] Step 8: Write `docs/demo/script.md`, a 2-minute outline: the problem, an index update, a cited answer, the search comparison, the Langfuse trace, the results. The user records the video.
+- [ ] Step 9: Put these at the top of the README: one sentence on what the project does, the architecture diagram, the results table, screenshots and the video link. Every number comes from a saved report. Check that no screenshot shows a key or an email address.
+- [ ] Step 10: Commit `docs: project overview and demo script`.
 
 A public link is not part of this task. It would need spending limits and a host with enough memory for the embedding model, so decide that after the video.
