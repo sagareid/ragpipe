@@ -5,7 +5,6 @@ import sys
 import weakref
 
 import pytest
-import torch
 from langchain_core.embeddings import Embeddings
 
 from ragpipe.config import EmbeddingConfig
@@ -13,6 +12,12 @@ from ragpipe.embedding import embedders
 from ragpipe.embedding.embedders import CpuFallbackEmbeddings, build_embedder, resolve_device
 
 QWEN = "Qwen/Qwen3-Embedding-0.6B"
+
+
+@pytest.fixture
+def torch():
+    """torch comes with the ``index`` extra; tests that need it are skipped without it."""
+    return pytest.importorskip("torch")
 
 
 class FakeModel(Embeddings):
@@ -36,6 +41,8 @@ class FakeModel(Embeddings):
 
 
 def out_of_memory():
+    import torch
+
     return torch.cuda.OutOfMemoryError("CUDA out of memory")
 
 
@@ -56,7 +63,7 @@ def builder(gpu_error):
     ("embed_documents", ["a", "b", "c"], [[1.0]] * 3, ["a", "b", "c"]),
     ("embed_query", "q", [1.0], ["q"]),
 ])
-def test_oom_moves_to_cpu(method, arg, expected, batch):
+def test_oom_moves_to_cpu(torch, method, arg, expected, batch):
     build, built = builder(out_of_memory)
     embedder = CpuFallbackEmbeddings(build, "cuda")
     assert embedder.device == "cuda"
@@ -69,7 +76,7 @@ def test_oom_moves_to_cpu(method, arg, expected, batch):
     assert len(built) == 2 and build.cpu.batches == [batch, batch]
 
 
-def test_oom_while_loading_moves_to_cpu():
+def test_oom_while_loading_moves_to_cpu(torch):
     def build(device):
         if device == "cuda":
             raise torch.cuda.OutOfMemoryError("CUDA out of memory")
@@ -82,9 +89,12 @@ def test_oom_while_loading_moves_to_cpu():
 @pytest.mark.parametrize("device,error", [
     ("cuda", RuntimeError("CUDA driver broke")),
     ("cuda", ValueError("bad input")),
-    ("cpu", torch.cuda.OutOfMemoryError("CUDA out of memory")),
+    ("cpu", out_of_memory),  # built in the test, because it needs torch
 ])
-def test_other_errors_propagate(device, error):
+def test_other_errors_propagate(request, device, error):
+    if error is out_of_memory:
+        request.getfixturevalue("torch")
+        error = out_of_memory()
     built = []
 
     def build(name):
@@ -100,27 +110,27 @@ def test_other_errors_propagate(device, error):
     assert built == [device] and embedder.device == device
 
 
-def test_auto_without_cuda_is_cpu(monkeypatch):
+def test_auto_without_cuda_is_cpu(torch, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     assert resolve_device("auto") == "cpu"
     assert resolve_device("cpu") == "cpu"
 
 
-def test_auto_with_cuda_is_cuda(monkeypatch):
+def test_auto_with_cuda_is_cuda(torch, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     assert resolve_device("auto") == "cuda"
     assert resolve_device("cuda") == "cuda"
 
 
-def test_cuda_requested_but_missing(monkeypatch):
+def test_cuda_requested_but_missing(torch, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     with pytest.raises(ValueError, match="cuda"):
         resolve_device("cuda")
 
 
-@pytest.mark.parametrize("device,dtype", [("cpu", torch.float32), ("cuda", torch.float16)])
-def test_model_arguments(monkeypatch, device, dtype):
-    import langchain_huggingface
+@pytest.mark.parametrize("device,dtype", [("cpu", "float32"), ("cuda", "float16")])
+def test_model_arguments(torch, monkeypatch, device, dtype):
+    langchain_huggingface = pytest.importorskip("langchain_huggingface")
 
     seen = {}
 
@@ -140,7 +150,7 @@ def test_model_arguments(monkeypatch, device, dtype):
                           batch_size=3, max_seq_length=77)
     assert build_embedder(cfg).device == device
     assert seen["model_name"] == "m"
-    assert seen["model_kwargs"] == {"device": device, "model_kwargs": {"dtype": dtype}}
+    assert seen["model_kwargs"] == {"device": device, "model_kwargs": {"dtype": getattr(torch, dtype)}}
     assert seen["encode_kwargs"] == {"normalize_embeddings": True, "batch_size": 3, "prompt": ""}
     assert seen["query_encode_kwargs"] == {
         "normalize_embeddings": True, "batch_size": 3, "prompt_name": "query"}
@@ -151,6 +161,9 @@ def test_model_arguments(monkeypatch, device, dtype):
 @pytest.fixture
 def tiny_model(tmp_path, monkeypatch):
     """A real, untrained sentence-transformers model built on disk, with a query prompt."""
+    pytest.importorskip("torch")
+    pytest.importorskip("sentence_transformers")
+    pytest.importorskip("langchain_huggingface")
     monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
     from sentence_transformers import SentenceTransformer
     from sentence_transformers.sentence_transformer import modules as st_models
@@ -172,7 +185,7 @@ def tiny_model(tmp_path, monkeypatch):
     return str(path)
 
 
-def test_real_library_wiring(tiny_model):
+def test_real_library_wiring(torch, tiny_model):
     cfg = EmbeddingConfig(provider="huggingface", model=tiny_model, device="cpu", max_seq_length=6)
     embedder = build_embedder(cfg)
     client = embedder._model._client
@@ -206,6 +219,8 @@ def test_imports_stay_light():
 
 @pytest.mark.network
 def test_real_model():
+    pytest.importorskip("torch")
+    pytest.importorskip("langchain_huggingface")
     embedder = build_embedder(EmbeddingConfig(provider="huggingface", model=QWEN))
     for vector in [embedder.embed_query("What is a confidentiality clause?"),
                    *embedder.embed_documents(["The receiving party shall keep it secret."])]:
