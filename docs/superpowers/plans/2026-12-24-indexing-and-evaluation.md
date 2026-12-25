@@ -496,21 +496,21 @@ You score a few answers yourself, and the command reports how often the judge ag
 - Produces `start_update(config: Path, approve_count: int | None = None) -> tuple[subprocess.Popen, Path]`: the process and its log file, `data/logs/run-<UTC time>.log`.
 - Produces CLI option `ragpipe index --approve-count N`, passed on as `approved_count`.
 
-- [ ] Step 1: Write failing tests in `tests/test_runs.py`:
+- [x] Step 1: Write failing tests in `tests/test_runs.py`:
   - `test_status_round_trip`, and `test_corrupt_status_is_none`
   - `test_dead_process_is_interrupted`: `finished_at` is `None` and the pid is gone.
   - `test_start_update_command`: without a count it runs `[sys.executable, "-m", "ragpipe.cli", "run", "-c", CONFIG]`; with one, `index -c CONFIG --approve-count N`. It uses an argument list, no shell, `stdin=DEVNULL` and `start_new_session=True`.
   - `test_finished_child_is_not_running`: a finished child process is reaped, so its pid does not look alive.
-- [ ] Step 2: Write failing tests in `tests/test_cli.py`:
+- [x] Step 2: Write failing tests in `tests/test_cli.py`:
   - `test_run_writes_status`: running at the start; exit code, counts and errors at the end.
   - `test_crash_writes_failed_status`: a node raises, giving `failed` with exit code 1.
   - `test_busy_does_not_overwrite_status`: exit 3 leaves the running run's file unchanged.
   - `test_stale_approval_refused`: `--approve-count 40` with 39 chunks exits 1 and leaves the vectors unchanged.
-- [ ] Step 3: Run both files. Expected: the new tests fail.
-- [ ] Step 4: Implement. Write the status only while holding `output_lock`, atomically (temp file, then rename). Reap the child with a daemon thread calling `wait()`. Add `if __name__ == "__main__": app()` to `cli.py`.
-- [ ] Step 5: README: how to update from the terminal, and that nothing runs automatically.
+- [x] Step 3: Run both files. Expected: the new tests fail.
+- [x] Step 4: Implement. Write the status only while holding `output_lock`, atomically (temp file, then rename). Reap the child with a daemon thread calling `wait()`. Add `if __name__ == "__main__": app()` to `cli.py`.
+- [x] Step 5: README: how to update from the terminal, and that nothing runs automatically.
 - [ ] Step 6: Live check with the user's key: `ragpipe run -c configs/wikipedia.yaml` twice. The second run adds chunks only for pages that changed.
-- [ ] Step 7: Run `.venv/bin/pytest -q`, expect a pass. Commit `feat: run status and background index updates`.
+- [x] Step 7: Run `.venv/bin/pytest -q`, expect a pass. Commit `feat: run status and background index updates`.
 
 ### Task 14: Demo
 

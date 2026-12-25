@@ -260,6 +260,36 @@ indexing private documents. The values of `LANGFUSE_SECRET_KEY`, `PINECONE_API_K
 Tracing never fails a run: with missing keys or Langfuse unreachable you get one warning.
 Agent calls (below) are never traced. Without the block, `langfuse` is not loaded.
 
+## Updating the index
+
+Nothing runs automatically: there is no cron job, scheduler or timer. The index changes only
+when you start a run:
+
+```bash
+.venv/bin/ragpipe run -c configs/wikipedia.yaml    # ingest, crawl, chunk and index
+.venv/bin/ragpipe index -c configs/wikipedia.yaml  # only index the chunks already there
+```
+
+If an update would shrink a namespace by more than half, a run in a terminal asks you first
+and any other run is refused. To accept it without being asked, give the number of chunks
+that should be left:
+
+```bash
+.venv/bin/ragpipe index -c configs/wikipedia.yaml --approve-count 39
+```
+
+If there are no longer exactly 39 chunks, a large deletion is refused.
+
+`run` and `index` record their last run in `run_status.json` in the output folder (for
+example `data/wikipedia/run_status.json`): the `run_id`, start and finish times, exit code,
+counts, warnings and errors. A run with no finish time is still going, or was interrupted if
+its process is gone. A run that stops before it takes the output folder, for example on a
+bad config, a missing key or a busy folder (exit code 3), leaves the file as it was. Other
+commands and the agent never write it.
+
+`ragpipe.runs.start_update(config)` starts a run in the background for the demo page. Its
+output goes to `data/logs/run-<UTC time>.log` under the folder you start it from.
+
 ## Chunking strategies
 
 - `recursive` (simple): `RecursiveCharacterTextSplitter`; `chunk_size`, `chunk_overlap`,

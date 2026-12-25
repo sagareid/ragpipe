@@ -56,9 +56,11 @@ def build_ingestion_graph(checkpointer: BaseCheckpointSaver | None = None):
 
 def run_pipeline(config: Config, stages: Sequence[str], run_id: str | None = None,
                  resume: bool = False, callbacks: Sequence = (),
-                 approve: Callable[[dict], bool] | None = None) -> dict:
+                 approve: Callable[[dict], bool] | None = None,
+                 approved_count: int | None = None) -> dict:
     """Run or resume the graph. ``approve`` is asked before the index shrinks a lot; without
-    it the run never pauses."""
+    it the run never pauses. ``approved_count`` accepts, for a new run, a shrink to exactly
+    that many chunks."""
     out = Path(config.output_dir)
     out.mkdir(parents=True, exist_ok=True)
     run_id = run_id or uuid4().hex
@@ -70,7 +72,8 @@ def run_pipeline(config: Config, stages: Sequence[str], run_id: str | None = Non
         can_ask = approve is not None
         if not resume:
             initial = {"config": config.model_dump(mode="json"), "stages": list(stages),
-                       "counts": {}, "errors": [], "can_ask": can_ask, "approved_count": None}
+                       "counts": {}, "errors": [], "can_ask": can_ask,
+                       "approved_count": approved_count}
         else:
             saved = graph.get_state(run_cfg)
             if not saved.values:
