@@ -182,7 +182,7 @@ This comes first so that every later stage is traced from its first run.
   - `test_oversized_metadata`: metadata plus chunk text over 40,960 UTF-8 bytes raises `IndexingError` with the `chunk_id`.
 - [x] Step 3: Run both files. Expected: they fail because the modules are missing.
 - [x] Step 4: Implement. Import torch lazily. Normalize embeddings, set `max_seq_length` on the underlying model, and use the model's `query` prompt for queries only. Check the argument names in the installed package.
-- [ ] Step 5: Run both files, expect a pass. Run `test_real_model` once. Commit `feat: local embedder and vector-store-safe chunk metadata`.
+- [x] Step 5: Run both files, expect a pass. Run `test_real_model` once. Commit `feat: local embedder and vector-store-safe chunk metadata`.
 
 ### Task 3: Vector stores
 
@@ -218,7 +218,7 @@ A new index is tagged with `embedding_model` (`/` replaced by `_`) and a random 
 - Produces `IndexResult(added: int, skipped: int, deleted: int, namespace: str)` and `run_indexing(cfg: Config, out_dir: Path, approved_count: int | None = None) -> IndexResult`.
 - Produces `Shrink(recorded: int, new: int, namespace: str)` and `check_shrink(cfg: Config, out_dir: Path) -> Shrink | None`. It reads only the chunks, the local records and the index tags, so it does not load the model.
 
-- [ ] Step 1: Write failing tests with `InMemoryVectorStore` and `DeterministicFakeEmbedding(size=8)` patched into the registries:
+- [x] Step 1: Write failing tests with `InMemoryVectorStore` and `DeterministicFakeEmbedding(size=8)` patched into the registries:
   - `test_first_run_adds_all`, then `test_rerun_is_noop` (added 0, deleted 0).
   - `test_edited_doc_only`: only that document's chunks are added and deleted.
   - `test_removed_source_deleted`
@@ -227,9 +227,9 @@ A new index is tagged with `embedding_model` (`/` replaced by `_`) and a random 
   - `test_recreated_index_reembeds`: a new generation gives `added == n`.
   - `test_namespace_from_chunks`: recursive chunks go to `recursive` even if the config now says `small_to_big`.
   - `test_missing_chunks_file`: `FileNotFoundError` says to run `ragpipe chunk` first.
-- [ ] Step 2: Run the file. Expected: it fails.
-- [ ] Step 3: Implement with `index(docs, rm, store, cleanup="full", source_id_key="source", key_encoder="sha256")`. The record manager is `sqlite:///{out_dir}/record_manager.db`. Run the guard before any write.
-- [ ] Step 4: Run the file, expect a pass. Commit `feat: incremental index sync with shrink guard`.
+- [x] Step 2: Run the file. Expected: it fails.
+- [x] Step 3: Implement with `index(docs, rm, store, cleanup="full", source_id_key="source", key_encoder="sha256")`. The record manager is `sqlite:///{out_dir}/record_manager.db`. Run the guard before any write.
+- [x] Step 4: Run the file, expect a pass. Commit `feat: incremental index sync with shrink guard`.
 
 Records are kept per `output_dir`, so LegalBench and Wikipedia can share a namespace without deleting each other's vectors.
 

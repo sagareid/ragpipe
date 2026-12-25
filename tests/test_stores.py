@@ -17,10 +17,12 @@ from ragpipe.config import Config, VectorStoreConfig
 from ragpipe.indexing import stores
 from ragpipe.indexing.prepare import IndexingError
 from ragpipe.indexing.stores import (
+    RECORD_NAMESPACES,
     VECTOR_STORES,
     StoreHandle,
     check_index_ready,
     ensure_pinecone_index,
+    read_pinecone_generation,
 )
 
 MODEL = "Qwen/Qwen3-Embedding-0.6B"
@@ -506,3 +508,47 @@ def test_pinecone_roundtrip(tmp_path, monkeypatch):
     finally:
         if pc.has_index(name):
             pc.delete_index(name)
+
+
+# Read-only lookup, used by the shrink guard
+
+
+def test_read_generation_without_an_index():
+    pc = FakePinecone()
+    assert read_pinecone_generation(pc, store_cfg(), MODEL) is None
+    assert pc.names() == ["has_index"]
+
+
+def test_read_generation_only_reads():
+    pc = FakePinecone({"ragpipe": description(tags=tags(), ready=False, state="Initializing")})
+    assert read_pinecone_generation(pc, store_cfg(), MODEL) == "gen-1"
+    assert pc.names() == ["has_index", "describe_index"]
+
+
+@pytest.mark.parametrize("found,match", [
+    (description(tags=None), "not created by ragpipe"),
+    (description(tags=tags(model="other")), "use a new vector_store.index"),
+    (description(metric="dotproduct", tags=tags()), "dotproduct"),
+])
+def test_read_generation_checks_tags(found, match):
+    with pytest.raises(IndexingError, match=match):
+        read_pinecone_generation(FakePinecone({"ragpipe": found}), store_cfg(), MODEL)
+
+
+def test_chroma_record_namespace_is_read_only(tmp_path):
+    cfg = config(tmp_path, provider="chroma")
+    assert RECORD_NAMESPACES["chroma"](cfg, "recursive") is None
+    assert list(tmp_path.iterdir()) == []
+
+    stores._chroma_state(tmp_path / "chroma", "ragpipe", MODEL, 8)
+    found = RECORD_NAMESPACES["chroma"](cfg, "recursive")
+    assert re.fullmatch(r"chroma/ragpipe/[0-9a-f]{32}/recursive", found)
+    with pytest.raises(IndexingError, match="use a new vector_store.index"):
+        RECORD_NAMESPACES["chroma"](config(tmp_path, "chroma", "other/model"), "recursive")
+
+
+def test_chroma_record_namespace_matches_the_store(tmp_path):
+    pytest.importorskip("langchain_chroma")
+    cfg = config(tmp_path, provider="chroma")
+    handle = VECTOR_STORES["chroma"](cfg, DeterministicFakeEmbedding(size=8), "recursive")
+    assert RECORD_NAMESPACES["chroma"](cfg, "recursive") == handle.record_namespace

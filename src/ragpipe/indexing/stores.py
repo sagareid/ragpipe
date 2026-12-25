@@ -90,8 +90,11 @@ def _tags(description: Any) -> dict:
     return tags.to_dict() if hasattr(tags, "to_dict") else dict(tags)
 
 
-def _validate(description: Any, name: str, model: str, dimension: int) -> str:
-    """The generation of an index ragpipe created for this model, else ``IndexingError``."""
+def _validate(description: Any, name: str, model: str, dimension: int | None) -> str:
+    """The generation of an index ragpipe created for this model, else ``IndexingError``.
+
+    ``dimension`` is None when no model is loaded; the size is then checked on opening.
+    """
     tags = _tags(description)
     tagged_model, generation = tags.get("embedding_model"), tags.get("generation")
     if not tagged_model or not generation:
@@ -100,10 +103,12 @@ def _validate(description: Any, name: str, model: str, dimension: int) -> str:
     if description.metric != METRIC:
         raise IndexingError(f"index {name!r} uses the {description.metric} metric, not {METRIC}; "
                             f"{_NEW_INDEX}")
-    if tagged_model != _model_tag(model) or description.dimension != dimension:
+    size = description.dimension if dimension is None else dimension
+    if tagged_model != _model_tag(model) or description.dimension != size:
+        wanted = model if dimension is None else f"{model} of size {dimension}"
         raise IndexingError(f"index {name!r} holds {tagged_model} vectors of size "
-                            f"{description.dimension}, but the config gives {model} of size "
-                            f"{dimension}; {_NEW_INDEX}")
+                            f"{description.dimension}, but the config gives {wanted}; "
+                            f"{_NEW_INDEX}")
     return generation
 
 
@@ -141,6 +146,18 @@ def ensure_pinecone_index(pc: Any, cfg: VectorStoreConfig, model: str, dimension
     return generation
 
 
+def read_pinecone_generation(pc: Any, cfg: VectorStoreConfig, model: str) -> str | None:
+    """The generation of an existing index, or None. Creates and waits for nothing."""
+    name = cfg.index
+    if not pc.has_index(name):
+        return None
+    return _validate(pc.describe_index(name), name, model, None)
+
+
+def _record_namespace(provider: str, index: str, generation: str, namespace: str) -> str:
+    return f"{provider}/{index}/{generation}/{namespace}"
+
+
 def _dimension(embeddings: Embeddings) -> int:
     return len(embeddings.embed_query("dimension probe"))
 
@@ -155,7 +172,7 @@ def _pinecone(cfg: Config, embeddings: Embeddings, namespace: str) -> StoreHandl
     generation = ensure_pinecone_index(pc, cfg.vector_store, cfg.embedding.model,
                                        _dimension(embeddings))
     store = PineconeVectorStore(index=pc.Index(name), embedding=embeddings, namespace=namespace)
-    return StoreHandle(store, f"pinecone/{name}/{generation}/{namespace}")
+    return StoreHandle(store, _record_namespace("pinecone", name, generation, namespace))
 
 
 def _chroma_settings() -> Any:
@@ -175,15 +192,25 @@ def _collection_name(index: str, namespace: str) -> str:
     return f"c-{readable}-{digest}"
 
 
+def _chroma_state_path(folder: Path, index: str) -> Path:
+    return folder / f"ragpipe-{index}.json"
+
+
 def _chroma_state(folder: Path, index: str, model: str, dimension: int) -> str:
     """The generation of ``index`` in this folder, recorded on first use."""
-    path = folder / f"ragpipe-{index}.json"
+    path = _chroma_state_path(folder, index)
     if not path.exists():
         state = {"generation": uuid.uuid4().hex, "embedding_model": model, "dimension": dimension}
         folder.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(state), encoding="utf-8")
         temporary.replace(path)
+    return _read_chroma_state(folder, index, model, dimension)
+
+
+def _read_chroma_state(folder: Path, index: str, model: str, dimension: int | None) -> str:
+    """The recorded generation. ``dimension`` None: no model is loaded to compare it with."""
+    path = _chroma_state_path(folder, index)
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
         generation = state["generation"]
@@ -191,10 +218,11 @@ def _chroma_state(folder: Path, index: str, model: str, dimension: int) -> str:
     except (ValueError, KeyError, TypeError) as exc:
         raise IndexingError(f"{path} is damaged; delete the {folder} folder and index again, "
                             f"or {_NEW_INDEX}") from exc
-    if stored_model != model or stored_dimension != dimension:
+    size = stored_dimension if dimension is None else dimension
+    if stored_model != model or stored_dimension != size:
+        wanted = model if dimension is None else f"{model} of size {dimension}"
         raise IndexingError(f"index {index!r} in {folder} holds {stored_model} vectors of size "
-                            f"{stored_dimension}, but the config gives {model} of size "
-                            f"{dimension}; {_NEW_INDEX}")
+                            f"{stored_dimension}, but the config gives {wanted}; {_NEW_INDEX}")
     return generation
 
 
@@ -224,10 +252,37 @@ def _chroma(cfg: Config, embeddings: Embeddings, namespace: str) -> StoreHandle:
                             f"this index; {_NEW_INDEX}")
     store = Chroma(client=client, collection_name=name, embedding_function=embeddings,
                    create_collection_if_not_exists=False)
-    return StoreHandle(store, f"chroma/{index}/{generation}/{namespace}")
+    return StoreHandle(store, _record_namespace("chroma", index, generation, namespace))
 
 
 VECTOR_STORES: dict[str, Callable[[Config, Embeddings, str], StoreHandle]] = {
     "pinecone": _pinecone,
     "chroma": _chroma,
+}
+
+
+def _pinecone_records(cfg: Config, namespace: str) -> str | None:
+    key = _api_key()
+    from pinecone import Pinecone
+
+    generation = read_pinecone_generation(Pinecone(api_key=key), cfg.vector_store,
+                                          cfg.embedding.model)
+    if generation is None:
+        return None
+    return _record_namespace("pinecone", cfg.vector_store.index, generation, namespace)
+
+
+def _chroma_records(cfg: Config, namespace: str) -> str | None:
+    index, folder = cfg.vector_store.index, cfg.output_dir / "chroma"
+    if not _chroma_state_path(folder, index).exists():
+        return None
+    generation = _read_chroma_state(folder, index, cfg.embedding.model, None)
+    return _record_namespace("chroma", index, generation, namespace)
+
+
+# The record namespace of an index that already exists, found without creating or embedding
+# anything; None when there is no index yet.
+RECORD_NAMESPACES: dict[str, Callable[[Config, str], str | None]] = {
+    "pinecone": _pinecone_records,
+    "chroma": _chroma_records,
 }
