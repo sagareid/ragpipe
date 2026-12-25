@@ -274,7 +274,7 @@ The graph becomes `validate → approve_index → embed_index → END`. `approve
 - [x] Step 7: Document `.env` setup, `ragpipe index`, namespaces, the approval pause, `allow_shrink` (for unattended runs) and exit code 3 in the README.
 - [x] Step 8: Add `embedding`, `vector_store` and `observability` blocks to `configs/legalbench.yaml` and `configs/wikipedia.yaml`, using index `ragpipe`.
 - [x] Step 9: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: embed_index node and ragpipe index command`.
-- [ ] Step 10: Live check, which needs the user's key in `.env`:
+- [x] Step 10: Live check, which needs the user's key in `.env`:
   - `ragpipe index -c configs/legalbench.yaml` reports `index_added: 1224` with the current data.
   - The same command again reports 0 added and 0 deleted.
   - `ragpipe index -c configs/wikipedia.yaml` adds the pages already crawled.
