@@ -473,7 +473,7 @@ You score a few answers yourself, and the command reports how often the judge ag
 - `WebCrawlerLoader(config, previous: dict[str, Document] | None = None, cache: CrawlCache | None = None)`
 - `CrawlResult.reused_only: bool = False`, true when no page answered 200 or 304
 
-- [ ] Step 1: Write failing tests:
+- [x] Step 1: Write failing tests:
   - `test_sends_validators`: `If-None-Match` and `If-Modified-Since`.
   - `test_304_reuses_doc_and_links`: linked pages are still visited.
   - `test_304_without_previous_doc`: refetched without validators.
@@ -481,9 +481,9 @@ You score a few answers yourself, and the command reports how often the judge ag
   - `test_gone_page_dropped`: 404 and 410 do not reuse the old document.
   - `test_corrupt_cache_ignored`: treated as empty.
   - `test_all_pages_failed_is_crawl_failed`: a network outage still reports `crawl_failed`.
-- [ ] Step 2: Run both files. Expected: the new tests fail.
-- [ ] Step 3: Implement. Write `documents.web.jsonl` first, then the cache, atomically as in `write_jsonl`. The README says to delete `crawl_cache.json` to force a full refetch.
-- [ ] Step 4: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: skip unchanged pages when crawling`.
+- [x] Step 2: Run both files. Expected: the new tests fail.
+- [x] Step 3: Implement. Write `documents.web.jsonl` first, then the cache, atomically as in `write_jsonl`. The README says to delete `crawl_cache.json` to force a full refetch.
+- [x] Step 4: Run `.venv/bin/pytest -q`. Expected: all pass. Commit `feat: skip unchanged pages when crawling`.
 
 ### Task 7: Run status and launcher
 

@@ -273,6 +273,20 @@ Static HTML only (no JavaScript rendering). Respects robots.txt, stays inside
 `allowed_domains` (defaults to the seed/sitemap hosts), waits `delay_s` between requests
 to a host, retries 5xx errors. Sitemaps must be plain XML (`.gz` is not supported).
 
+A crawl skips unchanged pages. `crawl_cache.json` in the output folder holds each page's
+`ETag`, `Last-Modified` and links. When the site answers `304 Not Modified`, the stored
+document is kept as it is and the cached links are still followed. Delete
+`crawl_cache.json` to force a full refetch.
+
+What happens to a page's stored document:
+
+- Transport error, 5xx, or a 4xx such as `403` or `429`: kept, its cached links are still
+  followed, and the error is reported.
+- `404`, `410`, a redirect, or a page that is no longer linked or allowed: dropped.
+- No page answered at all, with errors: the run reports `crawl_failed`, and
+  `documents.web.jsonl` and the cache are left as they were.
+- A sitemap that cannot be read: the URLs it listed last time are visited.
+
 ## Tests
 
 ```bash
