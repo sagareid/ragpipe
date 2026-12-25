@@ -1,0 +1,20 @@
+# Small, polite crawl of English Wikipedia articles related to the LegalBench corpus.
+crawling:
+  seeds:
+    - https://en.wikipedia.org/wiki/Non-disclosure_agreement
+    - https://en.wikipedia.org/wiki/Privacy_policy
+    - https://en.wikipedia.org/wiki/Contract
+  max_depth: 1
+  max_pages: 40
+  allowed_domains: [en.wikipedia.org]
+  include_patterns: ['^https://en\.wikipedia\.org/wiki/[^:#?]+$']   # articles only
+  exclude_patterns: ['/wiki/Main_Page$']
+  concurrency: 1
+  delay_s: 1.0
+  user_agent: "ragpipe-crawler/0.1 (educational RAG crawler)"
+  respect_robots: true
+chunking:
+  strategy: small_to_big
+  length_fn: tokens
+  params: {parent_chunk_size: 1024, parent_overlap: 0, child_chunk_size: 256, child_overlap: 32}
+output_dir: ./data/wikipedia

@@ -63,7 +63,9 @@
 - **The judge is also Gemini** (your Gemini-only decision), so it may be lenient towards its own answers. Read its scores as a comparison between runs, not as absolute quality.
 - **Cleanup mode is `full`; the spec says `incremental`.** Incremental never visits a source that has disappeared, so its vectors would stay forever. Each run passes the whole `chunks.jsonl`, so `full` is correct, with a guard against accidental wipes.
 - **`batch_size` is 16.** The spec's text says 8–16 for 2 GB of VRAM, but its config example says 32.
-- **`configs/wikipedia.yaml` is your untracked file.** Task 5 adds three blocks to it and commits it.
+- **`configs/wikipedia.yaml` is already committed.** Task 5 adds three blocks to it.
+- **Decided 2026-12-25: question, passage and answer text may go to Langfuse Cloud**, because the datasets are public.
+- **Decided 2026-12-25: the code is built in Claude Code cloud sessions**, one phase at a time. Steps that need keys, the corpus, model downloads or a GPU run on the user's machine before that phase is merged.
 - **Updates are started by the user, not by cron** (Tasks 7 and 14), from the demo page or with `ragpipe run`.
 - **One click runs everything:** load files, crawl, chunk, then index. Only changed chunks are embedded again.
 - **Nothing updates by itself.** The page shows when the index was last updated. The spec says a free Pinecone index is archived after 7 days without activity, which cron would have prevented, so the page warns from day 5.
@@ -85,8 +87,8 @@
 - Agent callers can never trigger indexing, Gemini calls or evaluation.
 - Gemini is the only LLM. `llm.model` has no default: pick a current Flash-class model from the AI Studio list when Task 11 starts.
 - Langfuse must never break a run: missing keys or an outage give one warning, and the command continues.
-- Commit messages never mention Claude and have no co-author line. The user pushes.
-- Work on branch `feat/indexing-and-evaluation`. Stage files by name, never with `git add -A`.
+- Commit messages never mention Claude and have no co-author line. Cloud sessions push their own branch; the user merges.
+- Each phase has its own branch and PR: `feat/phase-2-indexing`, `feat/phase-3-answers`, `feat/phase-4-demo`. Stage files by name, never with `git add -A`.
 - No cron line, `scripts/scheduled_run.sh` or other scheduler.
 - Tests run offline. Tests that need internet, a model download or a key use `@pytest.mark.network`.
 
