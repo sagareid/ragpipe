@@ -156,3 +156,21 @@ def test_loading_index_config_imports_no_index_packages(tmp_path):
 def test_embedding_sizes_must_be_positive(tmp_path, key, value):
     with pytest.raises(ValidationError, match=rf"embedding\.{key}"):
         load_config(write(tmp_path, INDEX_BLOCKS), overrides=[f"embedding.{key}={value}"])
+
+
+def test_retrieval_defaults(tmp_path):
+    for text in ("{}", "retrieval: {}"):
+        r = load_config(write(tmp_path, text)).retrieval
+        assert (r.k, r.max_sources, r.filter) == (20, 5, {})
+
+
+def test_retrieval_settings(tmp_path):
+    p = write(tmp_path, "retrieval: {k: 8, max_sources: 2}")
+    r = load_config(p, overrides=["retrieval.filter={source_type: txt}"]).retrieval
+    assert (r.k, r.max_sources, r.filter) == (8, 2, {"source_type": "txt"})
+
+
+@pytest.mark.parametrize("block", ["{k: 0}", "{max_sources: 0}", "{filter: {a: [1]}}", "{top: 3}"])
+def test_bad_retrieval(tmp_path, block):
+    with pytest.raises(ValidationError, match="retrieval"):
+        load_config(write(tmp_path, f"retrieval: {block}"))

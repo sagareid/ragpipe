@@ -21,6 +21,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStore
 
 from ragpipe.config import Config, VectorStoreConfig
+from ragpipe.embedding.embedders import build_embedder
 from ragpipe.indexing.prepare import IndexingError
 
 METRIC = "cosine"
@@ -226,6 +227,13 @@ def _read_chroma_state(folder: Path, index: str, model: str, dimension: int | No
     return generation
 
 
+def _check_collection(collection: Any, ours: dict, folder: Path) -> None:
+    space = (collection.configuration_json.get("hnsw") or {}).get("space")
+    if collection.metadata != ours or space != METRIC:
+        raise IndexingError(f"collection {collection.name!r} in {folder} was not created by "
+                            f"ragpipe for this index; {_NEW_INDEX}")
+
+
 def _chroma(cfg: Config, embeddings: Embeddings, namespace: str) -> StoreHandle:
     import chromadb
     from chromadb.api.client import SharedSystemClient
@@ -246,10 +254,7 @@ def _chroma(cfg: Config, embeddings: Embeddings, namespace: str) -> StoreHandle:
     except NotFoundError:
         collection = client.create_collection(name, metadata=ours, embedding_function=None,
                                               configuration={"hnsw": {"space": METRIC}})
-    space = (collection.configuration_json.get("hnsw") or {}).get("space")
-    if collection.metadata != ours or space != METRIC:
-        raise IndexingError(f"collection {name!r} in {folder} was not created by ragpipe for "
-                            f"this index; {_NEW_INDEX}")
+    _check_collection(collection, ours, folder)
     store = Chroma(client=client, collection_name=name, embedding_function=embeddings,
                    create_collection_if_not_exists=False)
     return StoreHandle(store, _record_namespace("chroma", index, generation, namespace))
@@ -286,3 +291,87 @@ RECORD_NAMESPACES: dict[str, Callable[[Config, str], str | None]] = {
     "pinecone": _pinecone_records,
     "chroma": _chroma_records,
 }
+
+
+# Searching. Everything below only reads: nothing is created on disk or in the account.
+
+
+def _not_indexed(what: str) -> IndexingError:
+    return IndexingError(f"{what}; run `ragpipe index` first")
+
+
+def _read_pinecone(cfg: Config, namespace: str) -> VectorStore:
+    key = _api_key()
+    from langchain_pinecone import PineconeVectorStore
+    from pinecone import Pinecone
+
+    name, model = cfg.vector_store.index, cfg.embedding.model
+    pc = Pinecone(api_key=key)
+    if read_pinecone_generation(pc, cfg.vector_store, model) is None:
+        raise _not_indexed(f"there is no index {name!r}")
+    description = pc.describe_index(name)
+    _wait_until_ready(pc, name, description)
+    index = pc.Index(name)
+    if namespace not in (index.describe_index_stats().namespaces or {}):
+        raise _not_indexed(f"index {name!r} has nothing in namespace {namespace!r}")
+    embeddings = build_embedder(cfg.embedding)
+    _validate(description, name, model, _dimension(embeddings))
+    return PineconeVectorStore(index=index, embedding=embeddings, namespace=namespace)
+
+
+def _read_chroma(cfg: Config, namespace: str) -> VectorStore:
+    index, model = cfg.vector_store.index, cfg.embedding.model
+    folder = cfg.output_dir / "chroma"
+    missing = _not_indexed(f"there is no index {index!r} with namespace {namespace!r} in {folder}")
+    # chromadb creates its database when a client is opened on a folder without one.
+    if not (_chroma_state_path(folder, index).exists() and (folder / "chroma.sqlite3").exists()):
+        raise missing
+    generation = _read_chroma_state(folder, index, model, None)
+
+    import chromadb
+    from chromadb.errors import NotFoundError
+    from langchain_chroma import Chroma
+
+    client = chromadb.PersistentClient(path=str(folder), settings=_chroma_settings())
+    name = _collection_name(index, namespace)
+    try:
+        collection = client.get_collection(name, embedding_function=None)
+    except NotFoundError:
+        raise missing from None
+    _check_collection(collection, {"ragpipe_index": index, "ragpipe_generation": generation},
+                      folder)
+    embeddings = build_embedder(cfg.embedding)
+    _read_chroma_state(folder, index, model, _dimension(embeddings))
+    return Chroma(client=client, collection_name=name, embedding_function=embeddings,
+                  create_collection_if_not_exists=False)
+
+
+STORE_READERS: dict[str, Callable[[Config, str], VectorStore]] = {
+    "pinecone": _read_pinecone,
+    "chroma": _read_chroma,
+}
+
+
+def open_store(cfg: Config) -> VectorStore:
+    """The existing index, for searching. Raises ``ValueError`` if it is not there."""
+    if cfg.vector_store is None:
+        raise ValueError("search needs the embedding and vector_store blocks in the config")
+    check_index_ready(cfg)
+    namespace = (cfg.chunking.strategy if cfg.vector_store.namespace_from_strategy
+                 else cfg.vector_store.namespace)
+    return STORE_READERS[cfg.vector_store.provider](cfg, namespace)
+
+
+def search_with_similarity(store: VectorStore, question: str, k: int,
+                           wanted: dict[str, str]) -> list[tuple[Any, float]]:
+    """The ``k`` closest chunks whose metadata matches ``wanted``. Higher scores are better."""
+    chroma = any(cls.__module__.startswith("langchain_chroma") for cls in type(store).__mro__)
+    options = {}
+    if wanted:
+        options["filter"] = dict(wanted)
+        if chroma and len(wanted) > 1:  # Chroma takes one condition unless they are joined
+            options["filter"] = {"$and": [{key: value} for key, value in wanted.items()]}
+    found = store.similarity_search_with_score(question, k=k, **options)
+    if chroma:  # it returns the cosine distance; Pinecone returns the similarity
+        return [(doc, 1.0 - distance) for doc, distance in found]
+    return found

@@ -154,6 +154,12 @@ class VectorStoreConfig(_Model):
         return self
 
 
+class RetrievalConfig(_Model):
+    k: int = Field(20, ge=1)  # chunks searched
+    max_sources: int = Field(5, ge=1)  # passages kept
+    filter: dict[str, str] = {}  # metadata every chunk must match
+
+
 class Config(_Model):
     ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
     crawling: CrawlingConfig = Field(default_factory=CrawlingConfig)
@@ -162,6 +168,7 @@ class Config(_Model):
     observability: ObservabilityConfig | None = None
     embedding: EmbeddingConfig | None = None
     vector_store: VectorStoreConfig | None = None
+    retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
 
     @model_validator(mode="after")
     def _index_blocks(self) -> "Config":

@@ -5,8 +5,10 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from langchain_core.documents import Document
 from test_graph import documents, index_backend  # noqa: F401  (index_backend is a fixture)
 from typer.testing import CliRunner
 
@@ -262,3 +264,112 @@ def test_traceback_hides_key(tmp_path, corpus, where):
     for path in (tmp_path / "data").iterdir():
         assert FAKE_KEY.encode() not in path.read_bytes(), path
     assert app.pretty_exceptions_show_locals is False
+
+
+# Search
+
+
+class FoundStore:
+    def __init__(self, *texts):
+        self.texts = texts
+
+    def similarity_search_with_score(self, query, k=4, **kwargs):
+        return [(Document(page_content=text, metadata={
+            "chunk_id": str(i), "source": f"docs/{i}\x07.txt", "title": "The\x1b[31m Title\u202e",
+            "start_index": 0}), 0.9 - i / 10) for i, text in enumerate(self.texts)]
+
+
+@pytest.fixture
+def search_backend(monkeypatch, isolated):
+    """Replaces opening the store; records the configs it was opened with."""
+    backend = SimpleNamespace(store=FoundStore(), opened=[])
+
+    def read(cfg, namespace):
+        backend.opened.append((cfg, namespace))
+        return backend.store
+
+    monkeypatch.setitem(stores.STORE_READERS, "pinecone", read)
+    monkeypatch.setenv("PINECONE_API_KEY", FAKE_KEY)
+    return backend
+
+
+def test_search_command(tmp_path, search_backend):
+    search_backend.store = FoundStore("Alpha passage\nwith\x1b]0;x\x07 control\x00 " + "long " * 200,
+                                      "Beta passage")
+    r = runner.invoke(app, ["search", "what is alpha?", "-c", index_file(tmp_path, 1)], color=True)
+    assert r.exit_code == 0, r.output
+    for wanted in ("The[31m Title", "docs/0.txt", "docs/1.txt", "0.900", "0.800",
+                   "Alpha passage with", "Beta passage", "..."):
+        assert wanted in r.output, r.output
+    assert r.output.index("docs/0.txt") < r.output.index("docs/1.txt")
+    assert not {c for c in r.output if c != "\n" and not c.isprintable()}
+    assert max(map(len, r.output.splitlines())) < 250
+    assert not (tmp_path / "data").exists()  # nothing written, no lock
+
+
+def test_search_options(tmp_path, search_backend):
+    args = ["search", "q", "-c", index_file(tmp_path, 1), "--strategy", "small_to_big",
+            "--set", "retrieval.k=3"]
+    r = runner.invoke(app, args)
+    assert r.exit_code == 0 and "No passages found" in r.output, r.output
+    [(cfg, namespace)] = search_backend.opened
+    assert namespace == "small_to_big" and cfg.retrieval.k == 3
+
+
+def test_search_while_output_dir_is_busy(tmp_path, search_backend):
+    config = index_file(tmp_path, 1)
+    with output_lock(tmp_path / "data"):
+        assert runner.invoke(app, ["search", "q", "-c", config]).exit_code == 0
+
+
+def test_search_blank_question_opens_nothing(tmp_path, search_backend):
+    r = runner.invoke(app, ["search", "  ", "-c", index_file(tmp_path, 1)])
+    assert r.exit_code == 2 and "question" in r.output, r.output
+    assert search_backend.opened == []
+
+
+@pytest.mark.parametrize("problem,message", [
+    ("key", "PINECONE_API_KEY is not set"),
+    ("package", "pip install -e"),
+    ("config", "Invalid config"),
+    ("blocks", "vector_store"),
+    ("index", "ragpipe index"),
+])
+def test_search_errors_exit_2(tmp_path, corpus, isolated, monkeypatch, problem, message):
+    config = index_file(tmp_path, 1)
+    extra = []
+    if problem != "key":
+        monkeypatch.setenv("PINECONE_API_KEY", FAKE_KEY)
+    if problem == "package":
+        monkeypatch.setattr(stores, "_PACKAGES", {"pinecone": [("no_such_package", "index")]})
+    elif problem == "config":
+        extra = ["--set", "retrieval.k=0"]
+    elif problem == "blocks":
+        config = str(cfg_file(tmp_path, corpus))
+    elif problem == "index":
+        extra = ["--set", "vector_store.provider=chroma"]
+    r = runner.invoke(app, ["search", "q", "-c", config, *extra])
+    assert r.exit_code == 2 and message in r.output and "Traceback" not in r.output, r.output
+    assert FAKE_KEY not in r.output
+    assert not (tmp_path / "data" / "chroma").exists()
+
+
+@pytest.mark.parametrize("error,padding", [("RuntimeError", ""), ("RuntimeError", " \n"),
+                                           ("ValueError", " \n")])
+def test_search_traceback_hides_key(tmp_path, error, padding):
+    """A real process, so that Typer's own traceback printer runs."""
+    code = (
+        "import os, sys\n"
+        "from ragpipe.indexing import stores\n"
+        "from ragpipe.cli import app\n"
+        "def fail(cfg, namespace):\n"
+        f"    raise {error}('header was ' + os.environ['PINECONE_API_KEY'].strip())\n"
+        "stores._PACKAGES['pinecone'] = []\n"
+        "stores.STORE_READERS['pinecone'] = fail\n"
+        "app(['search', 'q', '-c', sys.argv[1]])\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, index_file(tmp_path, 1)], capture_output=True, text=True,
+        cwd=tmp_path, env={**os.environ, "PINECONE_API_KEY": FAKE_KEY + padding})
+    assert done.returncode != 0 and "[masked]" in done.stdout + done.stderr, done.stderr
+    assert FAKE_KEY not in done.stdout + done.stderr

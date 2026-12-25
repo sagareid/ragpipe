@@ -296,7 +296,7 @@ The graph becomes `validate → approve_index → embed_index → END`. `approve
 - `retrieve(question: str, cfg: Config, store: VectorStore) -> list[Source]`
 - CLI command `ragpipe search QUESTION -c CONFIG`
 
-- [ ] Step 1: Write failing tests:
+- [x] Step 1: Write failing tests:
   - `test_children_collapse_to_parent`: three children of one parent give one `Source` with the parent's text, position, best score and three chunk ids.
   - `test_recursive_chunks_returned_as_is`
   - `test_max_sources_and_order`: best score first.
@@ -304,8 +304,8 @@ The graph becomes `validate → approve_index → embed_index → END`. `approve
   - `test_blank_question_rejected`
   - `test_missing_index_not_created`: the message says to run `ragpipe index` first.
   - `test_search_command`: prints title, source and score.
-- [ ] Step 2: Run the files, expect the new tests to fail. Implement. The namespace is `cfg.vector_store.namespace`, or `cfg.chunking.strategy` when it follows the strategy.
-- [ ] Step 3: Run `.venv/bin/pytest -q`, expect a pass. Commit `feat: retrieval with parent expansion`.
+- [x] Step 2: Run the files, expect the new tests to fail. Implement. The namespace is `cfg.vector_store.namespace`, or `cfg.chunking.strategy` when it follows the strategy.
+- [x] Step 3: Run `.venv/bin/pytest -q`, expect a pass. Commit `feat: retrieval with parent expansion`.
 
 ### Task 9: Retrieval evaluation (no LLM)
 

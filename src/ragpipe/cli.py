@@ -1,12 +1,14 @@
-"""ragpipe command line: ingest, crawl, chunk, run, index."""
+"""ragpipe command line: ingest, crawl, chunk, run, index, search."""
 
 from __future__ import annotations
 
 import shlex
 import sys
 import traceback
+import unicodedata
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 from uuid import uuid4
 
 import typer
@@ -21,7 +23,7 @@ from ragpipe.lock import BusyError, output_locks
 from ragpipe.observability import scrub, tracing
 
 # Local variables can hold keys, so tracebacks must not show them.
-app = typer.Typer(help="RAG pipeline: ingest files, crawl the web, chunk documents, index them.",
+app = typer.Typer(help="RAG pipeline: ingest files, crawl the web, chunk, index and search them.",
                   no_args_is_help=True, pretty_exceptions_show_locals=False)
 
 ConfigOpt = typer.Option(..., "--config", "-c", help="Path to the YAML config.")
@@ -38,34 +40,16 @@ def _ask_approval(pause: dict) -> bool:
                          f"to {pause['new']} chunks, deleting vectors. Continue?", default=False)
 
 
-def _execute(command: str, config: Path, overrides: list[str] | None, stages: list[str],
-             strategy: str | None = None, resume: str | None = None) -> None:
+def _load_env() -> None:
     # search from the working directory, not from where ragpipe is installed
     load_dotenv(find_dotenv(usecwd=True), override=False)
-    run_id = resume or uuid4().hex
-    try:
-        cfg = load_config(config, overrides or [], strategy=strategy)
-        if command == "run" and cfg.vector_store is not None:
-            stages = [*stages, "index"]
-        # A resumed run executes its stored config and stages, so check and lock those.
-        running = cfg
-        if resume is not None:
-            stored = stored_run(cfg.output_dir, resume)
-            if stored is None:
-                raise ValueError(f"no run with id {resume!r} in "
-                                 f"{cfg.output_dir / 'checkpoints.sqlite'}")
-            running, stages = Config.model_validate(stored["config"]), stored.get("stages", [])
-        approve = None
-        if "index" in stages:
-            from ragpipe.indexing.stores import check_index_ready
 
-            check_index_ready(running)
-            approve = _ask_approval if _is_terminal() else None
-        with output_locks(cfg.output_dir, running.output_dir):
-            typer.echo(f"run_id: {run_id}")  # first, so that a crashed run can be resumed
-            with tracing(cfg, f"ragpipe {command}", ["cli", command]) as tracer:
-                state = run_pipeline(cfg, stages, run_id=run_id, resume=resume is not None,
-                                     callbacks=tracer.callbacks, approve=approve)
+
+@contextmanager
+def _reported_errors() -> Iterator[None]:
+    """One message and exit code for each kind of failure, without key values."""
+    try:
+        yield
     except ValidationError as exc:
         typer.echo(scrub(f"Invalid config:\n{exc}"))
         raise typer.Exit(2)
@@ -78,24 +62,56 @@ def _execute(command: str, config: Path, overrides: list[str] | None, stages: li
     except (FileNotFoundError, ValueError) as exc:
         typer.echo(scrub(f"Error: {exc}"))
         raise typer.Exit(2)
-    except ApprovalPending as exc:
-        typer.echo(f"Error: {exc}; nothing was changed. Resume it in a terminal to answer.")
-        raise typer.Exit(1)
-    except typer.Abort:  # end of input or Ctrl+C at the approval prompt
-        # The same --set options, or the run may be looked for in another output_dir. They are
-        # validated against the strategy, so that has to be the same too.
-        later = shlex.join(["ragpipe", "run", "-c", str(config),
-                            *(["--strategy", strategy] if strategy is not None else []),
-                            *(arg for item in overrides or [] for arg in ("--set", item)),
-                            "--resume", run_id])
-        typer.echo(scrub(f"\nNo answer, so nothing was deleted. To answer later: {later}"))
-        raise typer.Exit(1)
+    except typer.Abort:
+        raise
     except Exception as exc:
         details = "".join(traceback.format_exception(exc))
         if not leaks_secret(details):
             raise
         typer.echo(scrub(details), err=True)
         raise typer.Exit(1)
+
+
+def _execute(command: str, config: Path, overrides: list[str] | None, stages: list[str],
+             strategy: str | None = None, resume: str | None = None) -> None:
+    _load_env()
+    run_id = resume or uuid4().hex
+    with _reported_errors():
+        try:
+            cfg = load_config(config, overrides or [], strategy=strategy)
+            if command == "run" and cfg.vector_store is not None:
+                stages = [*stages, "index"]
+            # A resumed run executes its stored config and stages, so check and lock those.
+            running = cfg
+            if resume is not None:
+                stored = stored_run(cfg.output_dir, resume)
+                if stored is None:
+                    raise ValueError(f"no run with id {resume!r} in "
+                                     f"{cfg.output_dir / 'checkpoints.sqlite'}")
+                running, stages = Config.model_validate(stored["config"]), stored.get("stages", [])
+            approve = None
+            if "index" in stages:
+                from ragpipe.indexing.stores import check_index_ready
+
+                check_index_ready(running)
+                approve = _ask_approval if _is_terminal() else None
+            with output_locks(cfg.output_dir, running.output_dir):
+                typer.echo(f"run_id: {run_id}")  # first, so that a crashed run can be resumed
+                with tracing(cfg, f"ragpipe {command}", ["cli", command]) as tracer:
+                    state = run_pipeline(cfg, stages, run_id=run_id, resume=resume is not None,
+                                         callbacks=tracer.callbacks, approve=approve)
+        except ApprovalPending as exc:
+            typer.echo(f"Error: {exc}; nothing was changed. Resume it in a terminal to answer.")
+            raise typer.Exit(1)
+        except typer.Abort:  # end of input or Ctrl+C at the approval prompt
+            # The same --set options, or the run may be looked for in another output_dir. They are
+            # validated against the strategy, so that has to be the same too.
+            later = shlex.join(["ragpipe", "run", "-c", str(config),
+                                *(["--strategy", strategy] if strategy is not None else []),
+                                *(arg for item in overrides or [] for arg in ("--set", item)),
+                                "--resume", run_id])
+            typer.echo(scrub(f"\nNo answer, so nothing was deleted. To answer later: {later}"))
+            raise typer.Exit(1)
 
     for key, value in state.get("counts", {}).items():
         typer.echo(f"{key}: {value}")
@@ -144,3 +160,35 @@ def run(config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt,
 def index(config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt) -> None:
     """Sync the existing chunks.jsonl to the vector store. Does not ingest, crawl or chunk."""
     _execute("index", config, set_, ["index"])
+
+
+PREVIEW_CHARS = 200
+
+
+def _printable(text: str) -> str:
+    """One line without control or format characters, which a terminal could act on."""
+    text = " ".join(text.split())
+    return "".join(c for c in text if not unicodedata.category(c).startswith("C"))
+
+
+@app.command()
+def search(question: str = typer.Argument(..., help="What to look for."), config: Path = ConfigOpt,
+           set_: Optional[list[str]] = SetOpt, strategy: Optional[str] = StrategyOpt) -> None:
+    """Show the passages in the index that best match QUESTION."""
+    _load_env()
+    with _reported_errors():
+        from ragpipe.query.retrieve import check_question, open_store, retrieve
+
+        cfg = load_config(config, set_ or [], strategy=strategy)
+        check_question(question)
+        sources = retrieve(question, cfg, open_store(cfg))
+
+    if not sources:
+        typer.echo("No passages found. Check retrieval.filter, and that the index is up to date.")
+    for number, found in enumerate(sources, 1):
+        preview = _printable(found.text)
+        if len(preview) > PREVIEW_CHARS:
+            preview = preview[:PREVIEW_CHARS] + "..."
+        typer.echo(f"{number}. {_printable(found.title)}  (score {found.score:.3f})")
+        typer.echo(f"   {_printable(found.source)}")
+        typer.echo(f"   {preview}")

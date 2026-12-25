@@ -22,6 +22,7 @@ Put PDF, DOCX, Markdown, TXT or HTML files in `corpus/`, then:
 .venv/bin/ragpipe crawl  -c configs/simple.yaml         # web only (set crawling.seeds or sitemaps)
 .venv/bin/ragpipe chunk  -c configs/small_to_big.yaml   # re-chunk without re-reading sources
 .venv/bin/ragpipe index  -c configs/legalbench.yaml     # sync chunks.jsonl to the index (see Indexing)
+.venv/bin/ragpipe search "What data is collected?" -c configs/legalbench.yaml   # see Search
 ```
 
 Options:
@@ -102,6 +103,25 @@ ones. A copy is refused while the original still has its records, because indexi
 delete the original's vectors. To index the copy, delete `record_manager.db` in the copy and
 run again; that run only adds vectors. With Chroma, delete the copied `chroma` folder too, or
 the copy's index keeps the original's entries beside its own.
+
+## Search
+
+`ragpipe search QUESTION -c CONFIG` prints the passages in the index that best match the
+question, each with its title, source, score (higher is better) and a short preview. It needs
+the same blocks, packages and key as indexing, and takes `--set` and `--strategy` too; the
+strategy picks the namespace. It only reads the index: run `ragpipe index` first. (With
+Chroma, its own library still updates internal bookkeeping in `output_dir/chroma`.)
+
+```yaml
+retrieval:           # optional; these are the defaults
+  k: 20              # chunks searched
+  max_sources: 5     # passages shown
+  filter: {}         # metadata every chunk must match, e.g. {source_type: txt}
+```
+
+With `small_to_big`, the matching children are replaced by their parent, scored by its best
+child. The search covers the whole namespace, including what other output folders stored in
+it. Search is not traced.
 
 ## Tracing with Langfuse (optional)
 
