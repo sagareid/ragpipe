@@ -1,7 +1,8 @@
-"""ragpipe command line: ingest, crawl, chunk, run, index, search, ask, eval."""
+"""ragpipe command line: ingest, crawl, chunk, run, index, search, ask, eval, demo."""
 
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 import traceback
@@ -446,6 +447,60 @@ def eval_answers(
         typer.echo(f"Below threshold {problem}")
     if failed or problems:
         raise typer.Exit(1)
+
+
+@app.command()
+def demo(config: Path = ConfigOpt, set_: Optional[list[str]] = SetOpt,
+         strategy: Optional[str] = StrategyOpt,
+         search_mode: Optional[SearchMode] = SearchOpt,
+         rerank: Optional[bool] = RerankOpt,
+         update_config: Optional[list[Path]] = typer.Option(
+             None, "--update-config",
+             help="A config the Update tab can run (repeatable). Default: the --config one."),
+         port: Optional[int] = typer.Option(None, "--port", min=1, max=65535,
+                                            help="Port on 127.0.0.1. Default: 8501."),
+         save_examples: bool = typer.Option(
+             False, "--save-examples",
+             help="Ask about 5 example questions, save the answers for the page, and exit. "
+                  "Costs Gemini requests."),
+         question: Optional[list[str]] = typer.Option(
+             None, "--question",
+             help="With --save-examples: ask this instead of benchmark questions (repeatable).")
+         ) -> None:
+    """Open the demo page on 127.0.0.1: ask, compare searches, see results, update the index."""
+    _load_env()
+    with _reported_errors():
+        from ragpipe.demo import data, streamlit_command
+
+        cfg = load_config(config, set_ or [], strategy=strategy)
+        _search_options(cfg, search_mode, rerank)
+        updates = update_config or [config]
+        for path in updates:
+            load_config(path)  # before the page starts
+        if save_examples:
+            from ragpipe.query.generate import AnswerError
+
+            try:
+                data.save_examples(cfg, data.EXAMPLES_FILE, question or [],
+                                   echo=lambda line: typer.echo(_printable(line)))
+            except (AnswerError, data.CannotSave) as exc:
+                typer.echo(f"Error: {_printable(scrub(str(exc)))}; "
+                           f"{data.EXAMPLES_FILE} was not changed")
+                raise typer.Exit(1)
+            return
+        if question:
+            raise ValueError("--question only goes with --save-examples")
+        if not data._installed("streamlit"):
+            raise ValueError("the demo page needs streamlit: pip install -e '.[demo]'")
+        arguments = streamlit_command({
+            "config": str(config), "set": set_ or [], "strategy": strategy,
+            "search": search_mode.value if search_mode else None, "rerank": rerank,
+            "update_configs": [str(path) for path in updates]}, port)
+
+    typer.echo("Serving on 127.0.0.1 only; Ctrl+C stops the page.")
+    sys.stdout.flush()
+    # Replaces this process, so Ctrl+C and signals reach the server itself.
+    os.execv(arguments[0], arguments)
 
 
 if __name__ == "__main__":

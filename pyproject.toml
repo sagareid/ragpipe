@@ -33,6 +33,7 @@ observability = ["langfuse>=5,<6"]
 index = ["langchain-huggingface", "sentence-transformers>=3", "langchain-pinecone", "langchain-classic", "greenlet", "rank-bm25"]
 chroma = ["langchain-chroma"]
 rag = ["langchain-google-genai"]
+demo = ["streamlit>=1.50"]
 dev = ["pytest", "pytest-asyncio", "respx", "fpdf2", "python-docx", "langgraph-cli[inmem]"]
 
 [project.scripts]
