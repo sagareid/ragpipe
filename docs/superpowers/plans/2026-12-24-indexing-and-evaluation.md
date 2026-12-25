@@ -168,20 +168,20 @@ This comes first so that every later stage is traced from its first run.
 - `class IndexingError(ValueError)` in `prepare.py`
 - `prepare_chunks(chunks: list[Document], parents: list[Document]) -> list[Document]`
 
-- [ ] Step 1: Write failing embedder tests:
+- [x] Step 1: Write failing embedder tests:
   - `test_oom_moves_to_cpu`: `torch.cuda.OutOfMemoryError` on `cuda` returns vectors from the CPU build, and `.device == "cpu"`.
   - `test_other_errors_propagate`
   - `test_auto_without_cuda_is_cpu`
   - `test_cuda_requested_but_missing`: raises `ValueError`.
   - `test_real_model` (network): 1024 dims, unit length.
-- [ ] Step 2: Write failing preparation tests:
+- [x] Step 2: Write failing preparation tests:
   - `test_fetch_time_does_not_change_output`: chunks that differ only in `fetched_at` give equal output.
   - `test_parent_text_attached`: a child gets `parent_text` and `parent_start_index` (Task 8 and Task 9 need the position).
   - `test_missing_parent`: `IndexingError` names the `chunk_id`.
   - `test_metadata_types`: `{"a": None, "b": {"x": 1}, "c": [1, 2], "d": 3}` becomes `{"b": '{"x": 1}', "c": ["1", "2"], "d": 3}`.
   - `test_oversized_metadata`: metadata plus chunk text over 40,960 UTF-8 bytes raises `IndexingError` with the `chunk_id`.
-- [ ] Step 3: Run both files. Expected: they fail because the modules are missing.
-- [ ] Step 4: Implement. Import torch lazily. Normalize embeddings, set `max_seq_length` on the underlying model, and use the model's `query` prompt for queries only. Check the argument names in the installed package.
+- [x] Step 3: Run both files. Expected: they fail because the modules are missing.
+- [x] Step 4: Implement. Import torch lazily. Normalize embeddings, set `max_seq_length` on the underlying model, and use the model's `query` prompt for queries only. Check the argument names in the installed package.
 - [ ] Step 5: Run both files, expect a pass. Run `test_real_model` once. Commit `feat: local embedder and vector-store-safe chunk metadata`.
 
 ### Task 3: Vector stores
