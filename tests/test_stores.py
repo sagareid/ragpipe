@@ -476,6 +476,30 @@ def test_chroma_telemetry_off(chroma, tmp_path):
 # Real Pinecone
 
 
+class PlainFloatEmbedding(DeterministicFakeEmbedding):
+    """The fake returns numpy float64, which the Pinecone client rejects; the real embedder
+    returns plain floats."""
+
+    def embed_documents(self, texts):
+        return [[float(x) for x in vector] for vector in super().embed_documents(texts)]
+
+    def embed_query(self, text):
+        return [float(x) for x in super().embed_query(text)]
+
+
+def roundtrip_embeddings():
+    return PlainFloatEmbedding(size=8)
+
+
+def test_roundtrip_vectors_accepted_by_pinecone_client():
+    pytest.importorskip("pinecone")
+    from pinecone.db_data.vector_factory import VectorFactory
+
+    embeddings = roundtrip_embeddings()
+    for values in (embeddings.embed_documents(["alpha"])[0], embeddings.embed_query("alpha")):
+        assert VectorFactory.build(("1", values, {"text": "alpha"})).values == values
+
+
 @pytest.mark.network
 def test_pinecone_roundtrip(tmp_path, monkeypatch):
     """Creates and deletes its own index. Needs PINECONE_API_KEY (environment or .env)."""
@@ -492,7 +516,7 @@ def test_pinecone_roundtrip(tmp_path, monkeypatch):
     name = f"ragpipe-test-{uuid.uuid4().hex[:12]}"
     assert not pc.has_index(name), "refusing to touch an index this test did not create"
     cfg = config(tmp_path, model="test/fake-embedding", index=name)
-    embeddings = DeterministicFakeEmbedding(size=8)
+    embeddings = roundtrip_embeddings()
     try:
         handle = VECTOR_STORES["pinecone"](cfg, embeddings, "recursive")
         handle.store.add_documents([Document(page_content="alpha")], ids=["1"])

@@ -206,7 +206,7 @@ A new index is tagged with `embedding_model` (`/` replaced by `_`) and a random 
   - `test_chroma_namespaces_separate`: uses `pytest.importorskip("langchain_chroma")`.
 - [x] Step 2: Run the file. Expected: it fails.
 - [x] Step 3: Implement. Get the dimension by embedding a probe string. Chroma uses collection `{index}-{namespace}` in `{output_dir}/chroma` and keeps its generation in a file there.
-- [ ] Step 4: Run the file, expect a pass. Add `test_pinecone_roundtrip` (network), which creates and deletes its own `ragpipe-test-<random>` index.
+- [x] Step 4: Run the file, expect a pass. Add `test_pinecone_roundtrip` (network), which creates and deletes its own `ragpipe-test-<random>` index.
 - [x] Step 5: Commit `feat: pinecone and chroma vector stores`.
 
 ### Task 4: Incremental sync
