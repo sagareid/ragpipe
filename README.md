@@ -144,8 +144,16 @@ evaluation:
 (`ragpipe run -c configs/legalbench.yaml`). The command takes `--set` and `--strategy`, as
 `search` does, and `--limit N`, which scores a sample of N questions taken from the
 benchmarks in turn. The same N and seed give the same questions, so two chunking strategies
-can be compared on them. To evaluate the other strategy, index it first:
-`ragpipe run -c configs/legalbench.yaml --strategy recursive`.
+can be compared on them. To evaluate the other strategy, index it first, into its own folder
+so that the `small_to_big` chunks stay intact:
+
+```bash
+.venv/bin/ragpipe run -c configs/legalbench.yaml --strategy recursive \
+    --set chunking.params.chunk_size=400 --set output_dir=./data/legalbench_recursive
+```
+
+Evaluate it with the same three options (`--strategy` and both `--set`), so that the report
+records the chunking that was really indexed.
 
 Each labelled passage is found again in the cleaned text of `documents.jsonl`, and a file
 left out as a duplicate is scored against the copy that was kept. A question with a passage
