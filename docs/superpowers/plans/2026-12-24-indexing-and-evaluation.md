@@ -421,7 +421,7 @@ Scores per question:
 - **From code:** the Task 9 retrieval scores, `cited` (at least one valid citation), `citation_hits_gold` (a cited passage overlaps a labelled answer), `refused`.
 - **From the judge:** `faithful` (every claim is supported by the retrieved passages) and `correctness` (0 wrong, 1 partly, 2 fully matches the labelled passages).
 
-- [ ] Step 1: Write failing tests with fake models and a fake Langfuse client:
+- [x] Step 1: Write failing tests with fake models and a fake Langfuse client:
   - `test_sample_is_stable`: the same seed gives the same questions, from both benchmarks.
   - `test_judge_prompt_contents`: question, answer, passages and labelled text are all present, and marked as data.
   - `test_malformed_verdict`: retried once, then counted as a failed item.
@@ -431,11 +431,11 @@ Scores per question:
   - `test_threshold_exit_1`: an average below `--min-faithful` or `--min-correct` fails the command.
   - `test_works_without_langfuse`: the local JSON report is still complete.
   - `test_dataset_upload_idempotent`: a second run creates no duplicate dataset items.
-- [ ] Step 2: Run both files, expect a fail. Implement the dataset `ragpipe-legalbench` and `dataset.run_experiment(...)`, with item scores as evaluators and averages as `run_evaluators`. Check the signature in the installed SDK. Run metadata holds the git commit, chunking and retrieval settings, search mode, embedding model, reranker, answer model and judge model.
-- [ ] Step 3: The same results go to `{out}/eval/answers-<timestamp>.json`, because the free Langfuse plan shows only 30 days. Each item keeps its Langfuse trace id, or `null`, for Task 13. Use low concurrency (2) to stay under Gemini's rate limits.
-- [ ] Step 4: Run `.venv/bin/pytest -q`, expect a pass.
+- [x] Step 2: Run both files, expect a fail. Implement the dataset `ragpipe-legalbench` and `dataset.run_experiment(...)`, with item scores as evaluators and averages as `run_evaluators`. Check the signature in the installed SDK. Run metadata holds the git commit, chunking and retrieval settings, search mode, embedding model, reranker, answer model and judge model.
+- [x] Step 3: The same results go to `{out}/eval/answers-<timestamp>.json`, because the free Langfuse plan shows only 30 days. Each item keeps its Langfuse trace id, or `null`, for Task 13. Use low concurrency (2) to stay under Gemini's rate limits.
+- [x] Step 4: Run `.venv/bin/pytest -q`, expect a pass.
 - [ ] Step 5: Live check with the user's keys: `--limit 3` first and read the cost in Langfuse. Then run 50 questions with plain dense search and 50 with the setup chosen in Task 10, and compare the two runs there.
-- [ ] Step 6: README: how to run and compare evaluations, what each score means, and the judge's limits. Evaluation is never part of an index update. Commit `feat: answer evaluation with langfuse experiments`.
+- [x] Step 6: README: how to run and compare evaluations, what each score means, and the judge's limits. Evaluation is never part of an index update. Commit `feat: answer evaluation with langfuse experiments`.
 
 ### Task 13: Human review of the judge
 

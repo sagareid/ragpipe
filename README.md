@@ -25,6 +25,7 @@ Put PDF, DOCX, Markdown, TXT or HTML files in `corpus/`, then:
 .venv/bin/ragpipe search "What data is collected?" -c configs/legalbench.yaml   # see Search
 .venv/bin/ragpipe eval retrieval -c configs/legalbench.yaml   # see Retrieval evaluation
 .venv/bin/ragpipe ask "What data is collected?" -c configs/legalbench.yaml   # see Answers
+.venv/bin/ragpipe eval answers -c configs/legalbench.yaml   # see Answer evaluation
 ```
 
 Options:
@@ -281,6 +282,81 @@ for network errors), or the index does not match `documents.jsonl`, the command 
 writes no report. Agents cannot run evaluation.
 
 Measured results will be added here after the first full run.
+
+## Answer evaluation
+
+`ragpipe eval answers -c CONFIG` answers labelled questions as `ask` does, and grades each
+answer with code checks and a second Gemini call, the judge. It needs what `ask` and
+`eval retrieval` need. It costs Gemini requests and runs only when you start it: indexing and
+index updates never evaluate, and agents cannot.
+
+```bash
+.venv/bin/pip install -e '.[index,rag,observability]'
+MODEL=<a-gemini-model-name>
+.venv/bin/ragpipe eval answers -c configs/legalbench.yaml --set llm.model=$MODEL --limit 3
+.venv/bin/ragpipe eval answers -c configs/legalbench.yaml --set llm.model=$MODEL \
+    --search dense --no-rerank --name dense
+.venv/bin/ragpipe eval answers -c configs/legalbench.yaml --set llm.model=$MODEL \
+    --search hybrid --rerank --name hybrid-rerank
+```
+
+It takes `--set`, `--strategy`, `--search` and `--rerank` / `--no-rerank` as `ask` does, plus:
+
+| Option | Meaning |
+|---|---|
+| `--limit N` | evaluate N questions instead of `evaluation.answer_sample` (50) |
+| `--name RUN` | name the run; without it each run gets a new name. Reusing a name puts both runs into one Langfuse experiment |
+| `--min-faithful X` | exit 1 if the average `faithful` is below X (0 to 1) |
+| `--min-correct X` | exit 1 if the average `correctness` is below X (0 to 2) |
+
+The questions are a fixed sample, taken from the benchmarks in turn and picked by
+`evaluation.seed`, so runs with the same sample size and seed ask the same questions. No
+question is asked twice. The sample is not the one `eval retrieval --limit` takes.
+
+| Score | From | Meaning |
+|---|---|---|
+| `recall`, `precision`, `hit`, `mrr` | code | as in retrieval evaluation, for the passages this answer got |
+| `cited` | code | the answer has at least one valid citation |
+| `citation_hits_gold` | code | a cited passage overlaps a labelled one |
+| `refused` | code | the answer was `not in the sources` |
+| `faithful` | judge | every claim is supported by the retrieved passages |
+| `correctness` | judge | 0 wrong, 1 partly, 2 fully matches the labelled passages |
+
+A **refusal is not judged**: every question has a labelled answer, so it scores
+`correctness` 0. It makes no claims, so `faithful` has no value for it and it is left out of
+that average. Every average is shown with the number of questions it covers, and is `null` in
+the report when that is none. A threshold with nothing to compare fails.
+
+**Failed questions** (Gemini or the index unreachable, a blocked or cut-off reply, a verdict
+that is malformed twice) are listed with the reason, left out of every average, never scored
+0, and make the command exit 1. Read an average together with its count.
+
+**Daily cap.** A question takes two requests, the answer and the verdict (a refusal only the
+first), and both count towards `llm.daily_request_cap`, retries too. A run is refused before
+it starts (exit 2) if two requests per question are more than remain today. If the cap is reached anyway (because of retries), or
+three questions in a row get no reply from Gemini or the index, or you press Ctrl+C, the run
+stops, saves what was finished and exits 1. Two questions are answered at once, but searched
+one at a time.
+
+**The judge** is `evaluation.judge_model`, or `llm.model` when that is not set. `llm`'s other
+settings, `thinking_level` included, apply to it too. It gets the question, the answer, the
+passages and the labelled text, and nothing about the search setup. Its limits: it is also
+Gemini and may be lenient towards Gemini's answers; it can be wrong or be swayed by the text
+it grades; it judges correctness only against the labelled passages, which may not be the
+only right answer. Compare runs with each other rather than reading a score as absolute.
+
+**Results.** Every run writes `{output_dir}/eval/answers-<timestamp>.json` with each
+question's answer, passages, labelled text, scores, verdict with its reason, error and
+Langfuse trace id (or `null`), and the run's settings and git commit. It holds document text
+and local paths, and no keys.
+
+**In Langfuse.** With an `observability` block and keys, the run is also an experiment:
+the questions go into the dataset `ragpipe-legalbench` (the same item ids every time), each
+question has one trace with its scores, and the run has the averages. Open the dataset's
+experiments, or the address the command prints, and select two runs to compare them. The free
+plan shows 30 days; the local report stays. With `capture_content: false`, no dataset is
+uploaded and the judge's reasons are not sent. If Langfuse cannot be reached, the run goes on
+without it.
 
 ## Tracing with Langfuse (optional)
 

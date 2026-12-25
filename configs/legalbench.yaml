@@ -34,3 +34,9 @@ evaluation:
     - ./corpus/legalbenchrag/data/benchmarks/privacy_qa.json
     - ./corpus/legalbenchrag/data/benchmarks/contractnli.json
   corpus_root: ./corpus/legalbenchrag/data/corpus
+  answer_sample: 50   # questions `ragpipe eval answers` asks, by default
+  seed: 7             # picks them
+  # judge_model: <a-gemini-model-name>   # the judge; llm.model when left out
+
+# There is no llm block, because you choose the Gemini model. Add one, or pass it for one run:
+#   ragpipe eval answers -c configs/legalbench.yaml --set llm.model=<a-gemini-model-name>

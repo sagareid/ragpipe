@@ -12,8 +12,10 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 import unicodedata
+from contextvars import ContextVar
 from importlib.util import find_spec
 from pathlib import PurePath
 from typing import Any, Iterable
@@ -34,6 +36,8 @@ USAGE_FILE = "usage.jsonl"
 TIMEOUT_S = 120
 MAX_WAIT_S = 60
 _sleep = time.sleep
+# Set by a long run that the user can interrupt: once the event is set, nothing more is sent.
+STOP: ContextVar[threading.Event | None] = ContextVar("ragpipe_stop", default=None)
 
 SYSTEM_PROMPT = """You answer a question using only the numbered sources you are given.
 
@@ -67,6 +71,18 @@ class QAResult(BaseModel):
 
 class AnswerError(RuntimeError):
     """No complete answer: Gemini failed or blocked it, it was cut off, or the cap is reached."""
+
+
+class CapError(AnswerError):
+    """The daily request cap is reached."""
+
+
+class RequestFailed(AnswerError):
+    """The request got no reply."""
+
+
+class MalformedReply(AnswerError):
+    """A complete reply whose content is empty or not what was asked for."""
 
 
 # Before anything slow
@@ -265,27 +281,44 @@ def _tokens(message: Any) -> tuple[int | None, int | None]:
     return usage.get("input_tokens") or None, usage.get("output_tokens") or None
 
 
-def _send(llm: BaseChatModel, messages: list[BaseMessage], settings: LLMConfig,
-          usage: UsageLog) -> Any:
+def _stopped() -> bool:
+    stop = STOP.get()
+    return stop is not None and stop.is_set()
+
+
+def _wait(seconds: float) -> None:
+    """Sleep, but not on after the run is interrupted."""
+    if STOP.get() is None:
+        _sleep(seconds)
+        return
+    while seconds > 0 and not _stopped():
+        _sleep(min(seconds, 1))
+        seconds -= 1
+
+
+def send(llm: BaseChatModel, messages: list[BaseMessage], settings: LLMConfig,
+         usage: UsageLog, schema: type[BaseModel] = Answer) -> Any:
     """The raw reply, after at most ``max_retries`` retries, each counted before it is sent."""
     model = getattr(llm, "model", None) or settings.model
-    structured = llm.with_structured_output(Answer, include_raw=True)
+    structured = llm.with_structured_output(schema, include_raw=True)
     failure = None
     for attempt in range(settings.max_retries + 1):
+        if _stopped():
+            raise AnswerError("interrupted, so nothing more was sent")
         try:
             usage.check(model)
         except CapReached as exc:
             last = f"; the last attempt failed with {failure}" if failure else ""
-            raise AnswerError(f"{exc}{last}") from None
+            raise CapError(f"{exc}{last}") from None
         except OSError as exc:
-            raise AnswerError(f"cannot write {usage.path}, so nothing was sent: {exc}") from None
+            raise RequestFailed(f"cannot write {usage.path}, so nothing was sent: {exc}") from None
         try:
             raw = structured.invoke(messages)["raw"]
         except Exception as exc:
             failure = _described(exc)
             if not _is_retryable(exc) or attempt == settings.max_retries:
                 # "from None": the original may quote the key.
-                raise AnswerError(f"the Gemini request failed with {failure}") from None
+                raise RequestFailed(f"the Gemini request failed with {failure}") from None
         else:
             try:
                 usage.record(model, *_tokens(raw))
@@ -293,11 +326,11 @@ def _send(llm: BaseChatModel, messages: list[BaseMessage], settings: LLMConfig,
                 log.warning("cannot record the token counts in %s: %s", usage.path, exc)
             return raw
         if usage.remaining():  # no point in waiting for a request that may not be sent
-            _sleep(min(2 ** attempt, MAX_WAIT_S))
+            _wait(min(2 ** attempt, MAX_WAIT_S))
 
 
-def _parse(raw: Any, settings: LLMConfig) -> Answer:
-    """The answer of a complete reply, else ``AnswerError``."""
+def parse_reply(raw: Any, settings: LLMConfig, schema: type[BaseModel] = Answer) -> Any:
+    """The ``schema`` object of a complete reply, else ``AnswerError``."""
     metadata = raw.response_metadata
     blocked = (metadata.get("prompt_feedback") or {}).get("block_reason")
     blocked = str(getattr(blocked, "value", blocked) or "")
@@ -314,12 +347,12 @@ def _parse(raw: Any, settings: LLMConfig) -> Answer:
         raise AnswerError(f"Gemini blocked or stopped the answer ({finish})")
     content = str(raw.text).strip()
     if not content:
-        raise AnswerError("Gemini sent an empty response")
+        raise MalformedReply("Gemini sent an empty response")
     try:
         # Not the library's parser, which "repairs" broken JSON into a shorter answer.
-        return Answer.model_validate_json(content)
+        return schema.model_validate_json(content)
     except ValueError:
-        raise AnswerError("Gemini sent a malformed response") from None
+        raise MalformedReply("Gemini sent a malformed response") from None
 
 
 def answer_question(question: str, sources: list[Source], llm: BaseChatModel,
@@ -329,7 +362,7 @@ def answer_question(question: str, sources: list[Source], llm: BaseChatModel,
         return QAResult(question=question, answer=REFUSAL, citations=[], sources=[],
                         refused=True)
     usage = UsageLog(cfg.output_dir / USAGE_FILE, cfg.llm.daily_request_cap)
-    reply = _parse(_send(llm, build_messages(question, sources), cfg.llm, usage), cfg.llm)
+    reply = parse_reply(send(llm, build_messages(question, sources), cfg.llm, usage), cfg.llm)
 
     text = _clean(reply.answer).strip()
     refused, numbers = is_refusal(text), []
