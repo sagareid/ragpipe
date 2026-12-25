@@ -7,6 +7,7 @@ import sys
 import traceback
 import unicodedata
 from contextlib import contextmanager
+from enum import Enum
 from pathlib import Path
 from typing import Iterator, Optional
 from uuid import uuid4
@@ -16,7 +17,7 @@ import yaml
 from dotenv import find_dotenv, load_dotenv
 from pydantic import ValidationError
 
-from ragpipe.config import Config, load_config
+from ragpipe.config import Config, RerankConfig, load_config
 from ragpipe.graph.builder import ApprovalPending, run_pipeline, stored_run
 from ragpipe.graph.nodes import FAILING_STAGES, leaks_secret
 from ragpipe.lock import BusyError, output_locks
@@ -32,6 +33,25 @@ app.add_typer(eval_app, name="eval")
 ConfigOpt = typer.Option(..., "--config", "-c", help="Path to the YAML config.")
 SetOpt = typer.Option(None, "--set", help="Override a config value, e.g. chunking.params.chunk_size=500 (repeatable).")
 StrategyOpt = typer.Option(None, "--strategy", help="Chunking strategy: recursive or small_to_big.")
+
+
+class SearchMode(str, Enum):
+    dense = "dense"
+    hybrid = "hybrid"
+
+
+SearchOpt = typer.Option(None, "--search", help="Override retrieval.mode: dense, or hybrid with keyword search.")
+RerankOpt = typer.Option(None, "--rerank/--no-rerank", help="Turn reranking on or off, whatever the config says.")
+
+
+def _search_options(cfg: Config, mode: SearchMode | None, rerank: bool | None) -> None:
+    """Apply --search and --rerank/--no-rerank; an option left out keeps the config's value."""
+    if mode is not None:
+        cfg.retrieval.mode = mode.value
+    if rerank is False:
+        cfg.retrieval.rerank = None
+    elif rerank and cfg.retrieval.rerank is None:
+        cfg.retrieval.rerank = RerankConfig()
 
 
 def _is_terminal() -> bool:
@@ -176,18 +196,24 @@ def _printable(text: str) -> str:
 
 @app.command()
 def search(question: str = typer.Argument(..., help="What to look for."), config: Path = ConfigOpt,
-           set_: Optional[list[str]] = SetOpt, strategy: Optional[str] = StrategyOpt) -> None:
+           set_: Optional[list[str]] = SetOpt, strategy: Optional[str] = StrategyOpt,
+           search_mode: Optional[SearchMode] = SearchOpt,
+           rerank: Optional[bool] = RerankOpt) -> None:
     """Show the passages in the index that best match QUESTION."""
     _load_env()
     with _reported_errors():
-        from ragpipe.query.retrieve import check_question, open_store, retrieve
+        from ragpipe.query.retrieve import Searcher, check_question, open_store
 
         cfg = load_config(config, set_ or [], strategy=strategy)
+        _search_options(cfg, search_mode, rerank)
         check_question(question)
-        sources = retrieve(question, cfg, open_store(cfg))
+        searcher = Searcher(cfg, open_store(cfg))
+        sources = searcher.sources(searcher.rerank(question, searcher.search(question)))
 
     if not sources:
         typer.echo("No passages found. Check retrieval.filter, and that the index is up to date.")
+    else:
+        typer.echo(f"Scores: {_printable(searcher.score_kind)}; higher is better.")
     for number, found in enumerate(sources, 1):
         preview = _printable(found.text)
         if len(preview) > PREVIEW_CHARS:
@@ -217,7 +243,9 @@ def eval_retrieval(
         strategy: Optional[str] = StrategyOpt,
         limit: Optional[int] = typer.Option(
             None, "--limit", min=1,
-            help="Score a fixed sample of this many questions, from all benchmarks.")) -> None:
+            help="Score a fixed sample of this many questions, from all benchmarks."),
+        search_mode: Optional[SearchMode] = SearchOpt,
+        rerank: Optional[bool] = RerankOpt) -> None:
     """Score search on labelled questions, with no LLM. Reads the index only."""
     _load_env()
     with _reported_errors():
@@ -227,6 +255,7 @@ def eval_retrieval(
         from ragpipe.indexing.stores import check_index_ready
 
         cfg = load_config(config, set_ or [], strategy=strategy)
+        _search_options(cfg, search_mode, rerank)
         check_index_ready(cfg)
         items, skipped = load_items(cfg)  # before the model, so that bad input fails fast
         try:
@@ -240,6 +269,9 @@ def eval_retrieval(
     if limit is not None:
         typer.echo(f"\nThis run was limited to {limit} of {report['questions_scorable']} questions.")
     typer.echo("")
+    typer.echo(f"search: {report['search_mode']}")
+    typer.echo(f"reranker: {_printable(report['reranker'] or 'none')}")
+    typer.echo(f"median seconds per question: {report['median_seconds_per_question']:.3f}")
     typer.echo(_scores("overall", report["items"], report["averages"]["overall"]))
     for name, scores in report["averages"]["benchmarks"].items():
         typer.echo(_scores(name, scores["items"], scores))

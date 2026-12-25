@@ -356,14 +356,14 @@ This follows Task 9 so that dense search is measured first and each addition has
 - `Searcher(cfg: Config, store: VectorStore)` with `.search(question) -> list[tuple[Document, float]]`, `.rerank(question, candidates) -> list[tuple[Document, float]]` and `.sources(candidates) -> list[Source]`. It loads the keyword index and reranker once, on first use. `retrieve` from Task 8 now calls these three in order.
 - Options `--search dense|hybrid` and `--rerank/--no-rerank` on `ragpipe search` and `ragpipe eval retrieval`; they override the config. `ragpipe ask` (Task 11) and `ragpipe eval answers` (Task 12) get the same options.
 
-- [ ] Step 1: Write failing keyword and fusion tests:
+- [x] Step 1: Write failing keyword and fusion tests:
   - `test_exact_name_found`: "CopAcc" ranks its chunk first.
   - `test_keyword_filter`: applied before the top `k` are taken.
   - `test_no_matching_words`: returns nothing, and hybrid then equals dense.
   - `test_fuse_scores`: a chunk ranked 1st and 3rd scores `1/61 + 1/63`, and appears once.
   - `test_missing_chunks_file`: hybrid says to run `ragpipe chunk` first; dense still works.
   - `test_other_strategy_rejected`: hybrid refuses to mix recursive chunks on disk with the `small_to_big` namespace.
-- [ ] Step 2: Write failing reranking tests with a fake model:
+- [x] Step 2: Write failing reranking tests with a fake model:
   - `test_rerank_changes_order`
   - `test_rerank_before_parent_collapse`: the model sees the small matching chunk, not the 1,024-token parent it would cut off.
   - `test_rerank_off_loads_no_model`
@@ -371,11 +371,11 @@ This follows Task 9 so that dense search is measured first and each addition has
   - `test_long_chunk_warns`: text over the model's limit is cut off, with one warning.
   - `test_cli_overrides_config` for both options.
   - `test_real_reranker` (network): the relevant one of two passages wins.
-- [ ] Step 3: Run the files, expect a fail. Run `.venv/bin/pip install -e '.[dev,tokens,observability,index]'` for `rank-bm25`. Implement the reranker with `CrossEncoder` from `sentence-transformers`, already installed.
-- [ ] Step 4: Run `.venv/bin/pytest -q`, expect a pass.
+- [x] Step 3: Run the files, expect a fail. Run `.venv/bin/pip install -e '.[dev,tokens,observability,index]'` for `rank-bm25`. Implement the reranker with `CrossEncoder` from `sentence-transformers`, already installed.
+- [x] Step 4: Run `.venv/bin/pytest -q`, expect a pass.
 - [ ] Step 5: Run `ragpipe eval retrieval` on all questions for dense, dense + rerank, hybrid, and hybrid + rerank. The report gains `search_mode`, `reranker` and the median seconds per question. Do this for the better chunking strategy from Task 9.
 - [ ] Step 6: Put the four results in the README. The user picks the setup, and it goes into both configs.
-- [ ] Step 7: Commit `feat: hybrid search and reranking`.
+- [x] Step 7: Commit `feat: hybrid search and reranking`.
 
 ### Task 11: Answers with Gemini
 

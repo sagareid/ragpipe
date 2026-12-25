@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import statistics
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,11 +17,12 @@ from ragpipe.evaluation.legalbench import EvalItem, read_documents
 from ragpipe.graph.nodes import is_network_error
 from ragpipe.io import make_id
 from ragpipe.observability import scrub
-from ragpipe.query.retrieve import Source, open_store, retrieve
+from ragpipe.query.retrieve import Searcher, Source, open_store
 
 METRICS = ("recall", "precision", "hit", "mrr")
 ATTEMPTS = 4  # one try and three retries after network errors
 _sleep = time.sleep
+_clock = time.perf_counter
 
 
 class EvaluationStopped(Exception):
@@ -106,8 +108,14 @@ def open_index(cfg: Config) -> VectorStore:
                                       f"{type(exc).__name__}: {exc}")) from None
 
 
-def _search(question: str, cfg: Config, store: VectorStore) -> list[Source]:
-    return with_retries(lambda: retrieve(question, cfg, store))
+def _search(question: str, searcher: Searcher) -> tuple[list[Source], float]:
+    """The passages, and the seconds the successful try took."""
+    def attempt() -> tuple[list[Source], float]:
+        started = _clock()
+        found = searcher.sources(searcher.rerank(question, searcher.search(question)))
+        return found, _clock() - started
+
+    return with_retries(attempt)
 
 
 def _check_index_matches(found: list[Source], texts: dict[str, str]) -> None:
@@ -136,16 +144,20 @@ def evaluate(cfg: Config, store: VectorStore, items: list[EvalItem], skipped: li
         raise ValueError(f"there is no question to score ({len(skipped)} skipped{first})")
     texts = {d.metadata["source"]: d.page_content for d in read_documents(cfg)}
 
-    questions, passages, known = [], 0, 0
+    searcher = Searcher(cfg, store)
+    searcher.load()  # outside the timing, and a setup problem keeps its own message
+
+    questions, passages, known, seconds = [], 0, 0, []
     for number, item in enumerate(items, 1):
         try:
-            found = _search(item.question, cfg, store)
+            found, took = _search(item.question, searcher)
         except ValueError:  # a problem with the setup, reported as the other commands do
             raise
         except Exception as exc:
             raise EvaluationStopped(scrub(
                 f"the evaluation stopped at question {number} of {len(items)}, and no report "
                 f"was written: {type(exc).__name__}: {exc}")) from None
+        seconds.append(took)
         _check_index_matches(found, texts)
         passages += len(found)
         known += sum(source.source in texts for source in found)
@@ -178,6 +190,9 @@ def evaluate(cfg: Config, store: VectorStore, items: list[EvalItem], skipped: li
         "seed": cfg.evaluation.seed,
         "chunking": cfg.chunking.model_dump(mode="json"),
         "retrieval": cfg.retrieval.model_dump(mode="json"),
+        "search_mode": cfg.retrieval.mode,
+        "reranker": cfg.retrieval.rerank.model if cfg.retrieval.rerank else None,
+        "median_seconds_per_question": statistics.median(seconds),
         "namespace": (cfg.chunking.strategy if store_settings.namespace_from_strategy
                       else store_settings.namespace),
         "embedding_model": cfg.embedding.model,

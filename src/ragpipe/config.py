@@ -154,10 +154,18 @@ class VectorStoreConfig(_Model):
         return self
 
 
+class RerankConfig(_Model):
+    model: str = "cross-encoder/ms-marco-MiniLM-L6-v2"
+    device: Literal["auto", "cuda", "cpu"] = "cpu"
+    batch_size: int = Field(32, ge=1)
+
+
 class RetrievalConfig(_Model):
     k: int = Field(20, ge=1)  # chunks searched
     max_sources: int = Field(5, ge=1)  # passages kept
     filter: dict[str, str] = {}  # metadata every chunk must match
+    mode: Literal["dense", "hybrid"] = "dense"  # hybrid adds BM25 keyword search
+    rerank: RerankConfig | None = None
 
 
 class EvaluationConfig(_Model):

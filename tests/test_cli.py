@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.documents import Document
 from test_graph import documents, index_backend  # noqa: F401  (index_backend is a fixture)
+from test_rerank import plain_model
 from typer.testing import CliRunner
 
 from ragpipe import cli
@@ -314,6 +315,84 @@ def test_search_options(tmp_path, search_backend):
     assert r.exit_code == 0 and "No passages found" in r.output, r.output
     [(cfg, namespace)] = search_backend.opened
     assert namespace == "small_to_big" and cfg.retrieval.k == 3
+
+
+@pytest.mark.parametrize("command", ["search", "eval"])
+@pytest.mark.parametrize("in_config,options,mode,reranks", [
+    ("{}", [], "dense", False),
+    ("{mode: hybrid, rerank: {batch_size: 4}}", [], "hybrid", True),
+    ("{mode: hybrid, rerank: {batch_size: 4}}", ["--search", "dense", "--no-rerank"],
+     "dense", False),
+    ("{}", ["--search", "hybrid", "--rerank"], "hybrid", True),
+    ("{rerank: {batch_size: 4}}", ["--rerank"], "dense", True),
+])
+def test_cli_overrides_config(tmp_path, isolated, monkeypatch, command, in_config, options,
+                              mode, reranks):
+    seen = []
+
+    class Stop(ValueError):
+        pass
+
+    def opened(cfg, *args):
+        seen.append(cfg)
+        raise Stop("far enough")
+
+    config = tmp_path / "options.yaml"
+    config.write_text(
+        "embedding: {provider: huggingface, model: test/fake}\n"
+        f"vector_store: {{provider: pinecone}}\nretrieval: {in_config}\n"
+        "evaluation: {benchmarks: [x.json], corpus_root: .}\n")
+    monkeypatch.setattr(stores, "check_index_ready", lambda cfg: None)
+    monkeypatch.setattr("ragpipe.query.retrieve.open_store", opened)
+    monkeypatch.setattr("ragpipe.evaluation.legalbench.load_items", opened)
+    args = ["search", "q"] if command == "search" else ["eval", "retrieval"]
+    r = runner.invoke(app, [*args, "-c", str(config), *options])
+    assert r.exit_code == 2 and "far enough" in r.output, r.output
+    [cfg] = seen
+    assert cfg.retrieval.mode == mode
+    assert (cfg.retrieval.rerank is not None) == reranks
+    if reranks:
+        assert cfg.retrieval.rerank.batch_size == (4 if "batch_size" in in_config else 32)
+
+
+def test_search_option_values(tmp_path, search_backend):
+    r = runner.invoke(app, ["search", "q", "-c", index_file(tmp_path, 1), "--search", "keyword"])
+    assert r.exit_code == 2 and search_backend.opened == []
+
+
+@pytest.mark.parametrize("options,label", [
+    ([], "similarity"), (["--search", "hybrid"], "reciprocal rank fusion"),
+    (["--search", "hybrid", "--rerank"], "reranker"),
+])
+def test_search_says_which_score_is_shown(tmp_path, search_backend, monkeypatch, options, label):
+    pytest.importorskip("rank_bm25")
+    from ragpipe.query import rerank
+
+    model = plain_model(lambda pairs, **kwargs: [-2.5] * len(pairs))
+    monkeypatch.setattr(rerank, "_load_model", lambda cfg, device: model)
+    search_backend.store = FoundStore("Alpha passage")
+    config = index_file(tmp_path, 1)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "chunks.jsonl").write_text("")
+    r = runner.invoke(app, ["search", "alpha", "-c", config, *options])
+    assert r.exit_code == 0, r.output
+    assert label in r.output.splitlines()[0], r.output
+    assert ("-2.500" in r.output) == ("--rerank" in options)
+
+
+@pytest.mark.parametrize("file_text,message", [
+    (None, "run `ragpipe chunk` first"),
+    ('{"page_content": "a", "metadata": {"chunk_id": "a", "source": "a", "start_index": 0, '
+     '"strategy": "small_to_big"}}\n', "small_to_big"),
+])
+def test_search_hybrid_refusal_exit_2(tmp_path, search_backend, file_text, message):
+    pytest.importorskip("rank_bm25")
+    config = index_file(tmp_path, 1)
+    if file_text:
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "chunks.jsonl").write_text(file_text)
+    r = runner.invoke(app, ["search", "q", "-c", config, "--search", "hybrid"])
+    assert r.exit_code == 2 and message in r.output and "Traceback" not in r.output, r.output
 
 
 def test_search_while_output_dir_is_busy(tmp_path, search_backend):

@@ -30,7 +30,7 @@ dependencies = [
 [project.optional-dependencies]
 tokens = ["transformers"]
 observability = ["langfuse>=5,<6"]
-index = ["langchain-huggingface", "sentence-transformers>=3", "langchain-pinecone", "langchain-classic", "greenlet"]
+index = ["langchain-huggingface", "sentence-transformers>=3", "langchain-pinecone", "langchain-classic", "greenlet", "rank-bm25"]
 chroma = ["langchain-chroma"]
 dev = ["pytest", "pytest-asyncio", "respx", "fpdf2", "python-docx", "langgraph-cli[inmem]"]
 

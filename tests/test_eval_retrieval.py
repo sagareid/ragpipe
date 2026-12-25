@@ -10,10 +10,12 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.documents import Document
 from test_eval_dataset import setup, snippet
+from test_rerank import plain_model
 from typer.testing import CliRunner
 
 from ragpipe.agent.graph import graph as agent_graph
 from ragpipe.cli import app
+from ragpipe.config import RerankConfig
 from ragpipe.embedding.embedders import EMBEDDERS
 from ragpipe.evaluation import legalbench, retrieval
 from ragpipe.evaluation.legalbench import EvalItem, GoldSpan
@@ -165,7 +167,10 @@ def test_report_contents(bench):
     assert report["benchmarks"] == ["one", "two"]
     assert report["chunking"]["strategy"] == "recursive"
     assert report["chunking"]["params"]["chunk_size"] == 800
-    assert report["retrieval"] == {"k": 20, "max_sources": 5, "filter": {}}
+    assert report["retrieval"] == {"k": 20, "max_sources": 5, "filter": {}, "mode": "dense",
+                                   "rerank": None}
+    assert (report["search_mode"], report["reranker"]) == ("dense", None)
+    assert report["median_seconds_per_question"] >= 0
     assert report["namespace"] == "recursive"
     assert report["embedding_model"] == "test/fake"
     assert report["vector_store"] == {"provider": "pinecone", "index": "ragpipe"}
@@ -179,6 +184,56 @@ def test_report_contents(bench):
     assert report["averages"]["benchmarks"]["one"] == {"items": 1, **fees["scores"]}
     assert report["averages"]["benchmarks"]["two"] == {"items": 1, **data["scores"]}
     assert [q for q, _, _ in bench.store.calls] == ["fees?", "data?"]
+
+
+def test_one_searcher_and_models_loaded_once(bench, monkeypatch):
+    pytest.importorskip("rank_bm25")
+    from ragpipe.io import write_jsonl
+    from ragpipe.query import rerank
+    from ragpipe.query.keyword import KeywordIndex
+
+    write_jsonl(bench.cfg.output_dir / "chunks.jsonl", [])
+    loads, real = [], KeywordIndex.from_dir
+    monkeypatch.setattr(KeywordIndex, "from_dir",
+                        lambda *args: loads.append("keyword") or real(*args))
+    model = plain_model(lambda pairs, **kwargs: [1.0] * len(pairs))
+    monkeypatch.setattr(rerank, "_load_model",
+                        lambda cfg, device: loads.append("reranker") or model)
+    built, init = [], retrieval.Searcher.__init__
+    monkeypatch.setattr(retrieval.Searcher, "__init__",
+                        lambda self, *args: built.append(self) or init(self, *args))
+    bench.cfg.retrieval.mode = "hybrid"
+    bench.cfg.retrieval.rerank = RerankConfig(model="some/reranker")
+    report = run(bench)
+    assert loads == ["keyword", "reranker"] and len(built) == 1
+    assert (report["search_mode"], report["reranker"]) == ("hybrid", "some/reranker")
+    assert report["averages"]["overall"]["hit"] == 0.5
+
+
+def test_seconds_leave_out_model_loading_and_retry_waits(bench, monkeypatch):
+    from ragpipe.query import rerank
+
+    now = [0.0]
+
+    def spend(seconds):
+        now[0] += seconds
+
+    def load(cfg, device):
+        spend(1000)
+        return plain_model(lambda pairs, **kwargs: spend(2) or [1.0] * len(pairs))
+
+    def fail(call):
+        spend(100 if call == 1 else 1)  # the first try fails after a long time
+        if call == 1:
+            raise ConnectionError("reset")
+
+    monkeypatch.setattr(retrieval, "_clock", lambda: now[0])
+    monkeypatch.setattr(retrieval, "_sleep", spend)
+    monkeypatch.setattr(rerank, "_load_model", load)
+    bench.store.fail = fail
+    bench.cfg.retrieval.rerank = RerankConfig()
+    # "fees?" takes 1 to search and 2 to rerank; "data?" finds nothing, so 1.
+    assert run(bench)["median_seconds_per_question"] == 2.0
 
 
 def test_limited_report_says_so(bench):
@@ -335,12 +390,21 @@ def test_eval_command(command):
     report = json.loads(path.read_text())
     assert report["items"] == 2 and report["skipped"] == 1
     for wanted in ("2/2", "recall", "precision", "mrr", "overall", "one", "two", "skipped: 1",
-                   "lost?", str(path)):
+                   "lost?", str(path), "search: dense", "reranker: none",
+                   "median seconds per question"):
         assert wanted in r.output, r.output
     assert KEY not in r.output + path.read_text()
     assert len(command.opened) == 1  # the store is opened once, not per question
     after = snapshot(command.tmp_path / "data")
     assert {name: data for name, data in after.items() if not name.startswith("eval/")} == before
+
+
+def test_eval_hybrid_without_chunks_exits_2(command):
+    pytest.importorskip("rank_bm25")
+    before = snapshot(command.tmp_path / "data")
+    r = runner.invoke(app, ["eval", "retrieval", "-c", config_file(command), "--search", "hybrid"])
+    assert r.exit_code == 2 and "run `ragpipe chunk` first" in r.output, r.output
+    assert not reports(command) and snapshot(command.tmp_path / "data") == before
 
 
 def test_eval_command_options(command):

@@ -13,8 +13,10 @@ from langchain_core.vectorstores import VectorStore
 
 from ragpipe.config import Config
 from ragpipe.indexing.stores import open_store, search_with_similarity
+from ragpipe.query.keyword import KeywordIndex, fuse
+from ragpipe.query.rerank import Reranker
 
-__all__ = ["Source", "open_store", "retrieve"]
+__all__ = ["Searcher", "Source", "open_store", "retrieve"]
 
 
 @dataclass
@@ -23,7 +25,7 @@ class Source:
     source: str
     title: str
     start_index: int
-    score: float  # of the best matching chunk; higher is better
+    score: float  # of the best matching chunk; higher is better, see Searcher.score_kind
     chunk_ids: list[str]
 
 
@@ -58,9 +60,71 @@ def _collapse(found: list[tuple[Document, float]]) -> list[Source]:
             for source, start, text in sorted(scores, key=lambda key: (-scores[key], key))]
 
 
+class Searcher:
+    """The three steps of a search: ``search``, ``rerank``, then ``sources``.
+
+    The keyword index and the reranker are created on first use and kept, so one Searcher
+    serves many questions.
+    """
+
+    def __init__(self, cfg: Config, store: VectorStore):
+        self.cfg = cfg
+        self.store = store
+        self._keywords: KeywordIndex | None = None
+        self._reranker: Reranker | None = None
+
+    @property
+    def score_kind(self) -> str:
+        """What the scores of ``sources`` are. Only similarities are comparable across runs."""
+        settings = self.cfg.retrieval
+        if settings.rerank is not None:
+            return f"reranker {settings.rerank.model}"
+        return "reciprocal rank fusion" if settings.mode == "hybrid" else "similarity"
+
+    def _keyword_index(self) -> KeywordIndex:
+        if self._keywords is None:
+            self._keywords = KeywordIndex.from_dir(self.cfg.output_dir, self.cfg.chunking.strategy)
+            store = self.cfg.vector_store
+            self._keywords.lists_match = store is None or store.provider != "chroma"
+        return self._keywords
+
+    def _model(self) -> Reranker:
+        if self._reranker is None:
+            self._reranker = Reranker(self.cfg.retrieval.rerank)
+        return self._reranker
+
+    def load(self) -> None:
+        """Create now what the config needs, so that no question pays for it."""
+        if self.cfg.retrieval.mode == "hybrid":
+            self._keyword_index()
+        if self.cfg.retrieval.rerank is not None:
+            self._model().load()
+
+    def search(self, question: str) -> list[tuple[Document, float]]:
+        """At most ``retrieval.k`` chunks, best first."""
+        check_question(question)
+        settings = self.cfg.retrieval
+        # Before the store is asked, so that a refusal costs nothing.
+        keywords = self._keyword_index() if settings.mode == "hybrid" else None
+        dense = search_with_similarity(self.store, question, settings.k, settings.filter)
+        if keywords is None:
+            return dense
+        matched = keywords.search(question, settings.k, settings.filter)
+        return fuse([[doc for doc, _ in dense], [doc for doc, _ in matched]], settings.k)
+
+    def rerank(self, question: str,
+               candidates: list[tuple[Document, float]]) -> list[tuple[Document, float]]:
+        """The candidates rescored and reordered, or unchanged when reranking is off."""
+        if self.cfg.retrieval.rerank is None:
+            return candidates
+        return self._model().rerank(question, [doc for doc, _ in candidates])
+
+    def sources(self, candidates: list[tuple[Document, float]]) -> list[Source]:
+        """The best ``retrieval.max_sources`` passages the candidates belong to."""
+        return _collapse(candidates)[:self.cfg.retrieval.max_sources]
+
+
 def retrieve(question: str, cfg: Config, store: VectorStore) -> list[Source]:
-    """The best ``retrieval.max_sources`` passages among the ``retrieval.k`` closest chunks."""
-    check_question(question)
-    settings = cfg.retrieval
-    found = search_with_similarity(store, question, settings.k, settings.filter)
-    return _collapse(found)[:settings.max_sources]
+    """The best ``retrieval.max_sources`` passages for one question."""
+    searcher = Searcher(cfg, store)
+    return searcher.sources(searcher.rerank(question, searcher.search(question)))

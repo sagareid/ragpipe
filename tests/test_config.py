@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from ragpipe.config import load_config, apply_overrides, SmallToBigParams, RecursiveParams
+from ragpipe.config import Config, load_config, apply_overrides, SmallToBigParams, RecursiveParams
 
 
 def write(tmp_path, text):
@@ -195,3 +195,14 @@ def test_evaluation_defaults(tmp_path):
 def test_bad_evaluation(tmp_path, block):
     with pytest.raises(ValidationError, match="evaluation"):
         load_config(write(tmp_path, f"evaluation: {block}"))
+
+
+def test_retrieval_modes():
+    cfg = Config.model_validate({"retrieval": {}})
+    assert (cfg.retrieval.mode, cfg.retrieval.rerank) == ("dense", None)
+    cfg = Config.model_validate({"retrieval": {"mode": "hybrid", "rerank": {}}})
+    assert cfg.retrieval.rerank.model == "cross-encoder/ms-marco-MiniLM-L6-v2"
+    for bad in ({"mode": "keyword"}, {"rerank": {"device": "tpu"}},
+                {"rerank": {"batch_size": 0}}, {"rerank": {"models": "x"}}):
+        with pytest.raises(ValidationError):
+            Config.model_validate({"retrieval": bad})

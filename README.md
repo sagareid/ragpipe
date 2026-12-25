@@ -119,11 +119,49 @@ retrieval:           # optional; these are the defaults
   k: 20              # chunks searched
   max_sources: 5     # passages shown
   filter: {}         # metadata every chunk must match, e.g. {source_type: txt}
+  mode: dense        # or hybrid
+  rerank: null       # off; {} turns it on with the defaults below
+  # rerank:
+  #   model: cross-encoder/ms-marco-MiniLM-L6-v2
+  #   device: cpu    # or cuda, or auto (CUDA when available)
+  #   batch_size: 32
 ```
 
 With `small_to_big`, the matching children are replaced by their parent, scored by its best
-child. The search covers the whole namespace, including what other output folders stored in
-it. Search is not traced.
+child. The dense search covers the whole namespace, including what other output folders
+stored in it. Search is not traced.
+
+### Hybrid search and reranking
+
+`--search dense|hybrid` and `--rerank` / `--no-rerank` override the config, on `search` and
+on `eval retrieval`. Leaving them out keeps the config's value.
+
+- **`dense`** finds chunks with a similar meaning.
+- **`hybrid`** also runs a BM25 keyword search, which helps with exact names and terms such as
+  "CopAcc", and merges the two rankings with reciprocal rank fusion. A keyword match shares
+  at least one word or number with the question. The keyword index is built in memory from
+  `chunks.jsonl` (and `parents.jsonl`) in `output_dir`, so unlike dense search it covers only
+  that folder's chunks. Those files must hold the chunking strategy being searched, or the
+  command stops with exit code 2. Run `ragpipe index` after `ragpipe chunk`, so that both
+  searches see the same chunks. It needs `rank-bm25`, from the `index` extra.
+- **Reranking** reads the question together with each candidate chunk and reorders them. It
+  scores the small matching chunk, before children are replaced by their parent, and
+  `max_sources` is applied afterwards. It works with either mode. The model is downloaded on
+  first use. Text over the model's length limit is cut off, with one warning. If the GPU runs
+  out of memory, reranking continues on the CPU.
+
+With `hybrid`, the dense and keyword searches each return up to `k` chunks, and fusion keeps
+the best `k` of them. The reranker therefore sees at most `k` candidates (20 by default) in
+both modes.
+
+The first line of `search` output says which score is shown. Only similarities are
+similarities; do not compare the other two with them.
+
+| Setup | Score shown |
+|---|---|
+| dense, no reranking | cosine similarity |
+| hybrid, no reranking | reciprocal rank fusion: the sum of `1 / (60 + rank)` over both rankings |
+| either, with reranking | the reranker's own score, which can be negative |
 
 ## Retrieval evaluation
 
@@ -172,6 +210,11 @@ Scores are between 0 and 1, averaged over questions, overall and for each benchm
 Overlapping passages are merged first, so no character counts twice. `retrieval.k` and
 `retrieval.max_sources` change how much is retrieved, and with it recall and precision, so
 compare runs that use the same values.
+
+To compare search setups, run the same questions with `--search dense|hybrid` and
+`--rerank` / `--no-rerank`. The report records `search_mode`, `reranker` (the model, or null)
+and `median_seconds_per_question`, which leaves out model loading and the waits between
+network retries.
 
 Reports go to `{output_dir}/eval/retrieval-<timestamp>.json`, with every question's scores,
 the skipped questions and the settings used. The chunking settings are the config's, so do

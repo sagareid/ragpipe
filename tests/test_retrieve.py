@@ -71,6 +71,24 @@ class Words(Embeddings):
         return self._vector(text)
 
 
+INDEX_BLOCKS_FOR_AGENT = (
+    "embedding: {provider: huggingface, model: test/fake}\n"
+    "vector_store: {provider: pinecone}\n"
+    "retrieval: {mode: hybrid, rerank: {}}\n")
+
+
+def forbid_models(monkeypatch):
+    """Records any attempt to load the embedder, the reranker or the keyword index."""
+    from ragpipe.query import rerank
+    from ragpipe.query.keyword import KeywordIndex
+
+    loaded = []
+    monkeypatch.setitem(EMBEDDERS, "huggingface", loaded.append)
+    monkeypatch.setattr(rerank, "_load_model", lambda *args: loaded.append(args))
+    monkeypatch.setattr(KeywordIndex, "from_dir", lambda *args: loaded.append(args))
+    return loaded
+
+
 @pytest.fixture(autouse=True)
 def no_real_keys(monkeypatch):
     for name in ("PINECONE_API_KEY", "GOOGLE_API_KEY", "LANGFUSE_SECRET_KEY"):
