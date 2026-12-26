@@ -14,7 +14,8 @@ from ragpipe.config import Config
 from ragpipe.embedding.embedders import EMBEDDERS
 from ragpipe.indexing import stores
 from ragpipe.indexing.prepare import IndexingError, prepare_chunks
-from ragpipe.query.retrieve import Source, open_store, retrieve
+from ragpipe.io import write_jsonl
+from ragpipe.query.retrieve import Searcher, Source, open_store, retrieve
 
 MODEL = "test/fake"
 KEY = "pcsk-fake-pinecone-0008"
@@ -400,3 +401,71 @@ def test_imports_stay_light(tmp_path):
         "assert not bad, bad\n"
     )
     subprocess.run([sys.executable, "-c", script], check=True, cwd=tmp_path)
+
+
+# The index must match chunking.title_in_chunks
+
+
+WITHOUT = ("This index was built without titles, but `chunking.title_in_chunks` is on. Run "
+           "`ragpipe index` with the same config and options, then search again.")
+WITH = ("This index was built with titles, but `chunking.title_in_chunks` is off. Run "
+        "`ragpipe index` with the same config and options, then search again.")
+
+
+def titled(tmp_path, on=True, **extra):
+    cfg = config(tmp_path, strategy="small_to_big", **extra)
+    cfg.chunking.title_in_chunks = on
+    return cfg
+
+
+@pytest.mark.parametrize("on,marked,message", [
+    (True, [False, False], WITHOUT),  # an old index
+    (True, [True, False], WITHOUT),  # partly updated
+    (False, [True, True], WITH),
+    (False, [False, True], WITH),
+])
+def test_search_stops_when_the_index_and_setting_differ(tmp_path, on, marked, message):
+    store = FakeStore(*[(child(f"c{n}", n, **({"title_in_chunks": True} if mark else {})), 0.9)
+                        for n, mark in enumerate(marked)])
+    with pytest.raises(IndexingError) as refused:
+        retrieve("q", titled(tmp_path, on), store)
+    assert str(refused.value) == message
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_matching_index_is_searched(tmp_path, on):
+    mark = {"title_in_chunks": True} if on else {}
+    store = FakeStore((child("c", 100, **mark), 0.9))
+    assert [s.chunk_ids for s in retrieve("q", titled(tmp_path, on), store)] == [["c"]]
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_no_results_is_not_a_mismatch(tmp_path, on):
+    assert retrieve("q", titled(tmp_path, on), FakeStore()) == []
+
+
+def test_only_the_stores_chunks_are_checked(tmp_path):
+    """Keyword results are prepared from the files, so they always match the setting and
+    would hide an old vector if they were merged first."""
+    pytest.importorskip("rank_bm25")
+    old = child("c", 100, strategy="small_to_big")
+    write_jsonl(tmp_path / "data" / "chunks.jsonl", [chunk("c", "chunk text", 100, parent_id="p",
+                                                           strategy="small_to_big")])
+    write_jsonl(tmp_path / "data" / "parents.jsonl",
+                [chunk("p", "parent", strategy="small_to_big")])
+    with pytest.raises(IndexingError, match="without titles"):
+        Searcher(titled(tmp_path, retrieval={"mode": "hybrid"}), FakeStore((old, 0.9))).search(
+            "chunk")
+
+
+@pytest.mark.parametrize("on,message", [(True, "without titles"), (False, "with titles")])
+def test_mismatch_on_real_chroma(chroma, embedder, tmp_path, on, message):
+    """What indexing stores is what the check reads."""
+    parent = chunk("p", "apple parent")
+    docs = prepare_chunks([chunk("k", "apple", parent_id="p")], [parent], not on)
+    index_chroma(titled(tmp_path), docs, embedder.model, namespace="small_to_big")
+    cfg = titled(tmp_path, on)
+    with pytest.raises(IndexingError, match=message):
+        retrieve("apple", cfg, open_store(cfg))
+    cfg = titled(tmp_path, not on)
+    assert [s.text for s in retrieve("apple", cfg, open_store(cfg))] == ["apple parent"]

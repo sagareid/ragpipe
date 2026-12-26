@@ -17,9 +17,9 @@
 - [x] Commit: `feat: index small chunks with their document title`
 
 ## Task 3: Stop on an old index
-- [ ] `query/retrieve.py`: `Searcher.search` checks the chunks the vector store returns, before keyword results are merged. A mismatch raises `IndexingError` with the brief's message. All searches use this method: `search`, `ask`, `eval` and the demo page.
-- [ ] Tests: old index; partly updated index; setting off with a titled index; matching index; no results is not an error; `ask` does not call Gemini; the demo page shows the message.
-- [ ] Commit: `feat: stop search when the index and title setting differ`
+- [x] `query/retrieve.py`: `Searcher.search` checks the chunks the vector store returns, before keyword results are merged. A mismatch raises `IndexingError` with the brief's message. All searches use this method: `search`, `ask`, `eval` and the demo page.
+- [x] Tests: old index; partly updated index; setting off with a titled index; matching index; no results is not an error; `ask` does not call Gemini; the demo page shows the message.
+- [x] Commit: `feat: stop search when the index and title setting differ`
 
 ## Task 4: README
 - [ ] README: the setting, when to reindex, and the `recursive` limit. Commit: `docs: explain titles in chunks`

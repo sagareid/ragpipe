@@ -258,6 +258,15 @@ def test_no_index_yet(here, backend, monkeypatch):
     assert "there is no index" in shown(at) and backend.llm.prompts == []
 
 
+def test_old_index_is_a_message(here, backend, monkeypatch):
+    titles = BLOCKS + LLM + "chunking: {strategy: small_to_big, title_in_chunks: true}\n"
+    at = ask(page(monkeypatch, config_file(here, titles)), "what is beta?")
+    assert "This index was built without titles" in shown(at) and backend.llm.prompts == []
+    at.text_input(key="compare_question").input("beta?")
+    at.button(key="compare").click().run()
+    assert not at.exception and shown(at).count("This index was built without titles") >= 2
+
+
 def test_tracing_is_used_and_cannot_break_the_page(here, backend, monkeypatch):
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-fake-000000")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-fake-000000")

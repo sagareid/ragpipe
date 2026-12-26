@@ -12,6 +12,7 @@ from langchain_core.documents import Document
 from langchain_core.vectorstores import VectorStore
 
 from ragpipe.config import Config
+from ragpipe.indexing.prepare import IndexingError
 from ragpipe.indexing.stores import open_store, search_with_similarity
 from ragpipe.query.keyword import KeywordIndex, fuse
 from ragpipe.query.rerank import Reranker
@@ -60,6 +61,15 @@ def _collapse(found: list[tuple[Document, float]]) -> list[Source]:
             for source, start, text in sorted(scores, key=lambda key: (-scores[key], key))]
 
 
+def _check_titles(found: list[tuple[Document, float]], wanted: bool) -> None:
+    """Every chunk must have been indexed with the ``chunking.title_in_chunks`` in use."""
+    if any(bool(doc.metadata.get("title_in_chunks")) != wanted for doc, _ in found):
+        built, setting = ("without", "on") if wanted else ("with", "off")
+        raise IndexingError(
+            f"This index was built {built} titles, but `chunking.title_in_chunks` is {setting}. "
+            "Run `ragpipe index` with the same config and options, then search again.")
+
+
 class Searcher:
     """The three steps of a search: ``search``, ``rerank``, then ``sources``.
 
@@ -103,12 +113,17 @@ class Searcher:
             self._model().load()
 
     def search(self, question: str) -> list[tuple[Document, float]]:
-        """At most ``retrieval.k`` chunks, best first."""
+        """At most ``retrieval.k`` chunks, best first.
+
+        Raises ``IndexingError`` when the index does not match ``chunking.title_in_chunks``.
+        """
         check_question(question)
         settings = self.cfg.retrieval
         # Before the store is asked, so that a refusal costs nothing.
         keywords = self._keyword_index() if settings.mode == "hybrid" else None
         dense = search_with_similarity(self.store, question, settings.k, settings.filter)
+        # Before merging: keyword results come from the files, not from the index.
+        _check_titles(dense, self.cfg.chunking.title_in_chunks)
         if keywords is None:
             return dense
         matched = keywords.search(question, settings.k, settings.filter)
