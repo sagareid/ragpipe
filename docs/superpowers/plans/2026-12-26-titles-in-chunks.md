@@ -22,8 +22,8 @@
 - [x] Commit: `feat: stop search when the index and title setting differ`
 
 ## Task 4: README
-- [ ] README: the setting, when to reindex, and the `recursive` limit. Commit: `docs: explain titles in chunks`
-- [ ] Stop here. The owner reviews the branch first.
+- [x] README: the setting, when to reindex, and the `recursive` limit. Commit: `docs: explain titles in chunks`
+- [x] Stop here. The owner reviews the branch first.
 
 ## Task 5: Prove it (the owner runs this; it needs a key and a GPU)
 - [ ] Create `data/legalbench_titles_v1` with copies of the documents, chunks and parents files, without the index records.
