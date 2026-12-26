@@ -954,3 +954,11 @@ def test_agent_and_index_cannot_evaluate():
 
     with pytest.raises(ValueError):
         parse_request("stages: [evaluate]")
+
+
+def test_an_old_index_stops_before_gemini(tmp_path):
+    bench = Bench(tmp_path, chunking={"strategy": "small_to_big", "title_in_chunks": True})
+    llm = gemini()
+    with pytest.raises(ValueError, match="built without titles"):
+        run(bench, llm)
+    assert llm.answers == [] and llm.verdicts == []

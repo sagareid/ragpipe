@@ -8,6 +8,7 @@ from test_observability import clean_env, keys, payload, real_langfuse  # noqa: 
 from test_rerank import model  # noqa: F401  (the fake reranker)
 from test_retrieve import FakeStore, chunk, config
 
+from ragpipe.indexing.prepare import IndexingError
 from ragpipe.observability import tracing
 from ragpipe.query import graph as query_graph
 from ragpipe.query.generate import AnswerError
@@ -149,3 +150,11 @@ def test_langfuse_problem_never_stops_an_answer(tmp_path, monkeypatch, problem):
         result = ask(QUESTION, cfg, callbacks=tracer.callbacks,
                      searcher=Searcher(cfg, store()), llm=fake())
     assert result.citations
+
+
+def test_ask_on_an_old_index_sends_nothing_to_gemini(tmp_path):
+    cfg = cfg_of(tmp_path, chunking={"strategy": "small_to_big", "title_in_chunks": True})
+    llm = fake()
+    with pytest.raises(IndexingError, match="built without titles"):
+        ask(QUESTION, cfg, searcher=Searcher(cfg, store()), llm=llm)
+    assert llm.prompts == []

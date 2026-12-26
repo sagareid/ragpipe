@@ -206,3 +206,29 @@ def test_retrieval_modes():
                 {"rerank": {"batch_size": 0}}, {"rerank": {"models": "x"}}):
         with pytest.raises(ValidationError):
             Config.model_validate({"retrieval": bad})
+
+
+TITLED = "chunking: {strategy: small_to_big, title_in_chunks: true}\n"
+
+
+def test_title_in_chunks_is_off_by_default(tmp_path):
+    assert load_config(write(tmp_path, "")).chunking.title_in_chunks is False
+
+
+def test_title_in_chunks_with_small_to_big(tmp_path):
+    assert load_config(write(tmp_path, TITLED)).chunking.title_in_chunks is True
+
+
+@pytest.mark.parametrize("text,strategy", [
+    ("chunking: {title_in_chunks: true}\n", None),
+    (TITLED, "recursive"),  # as --strategy recursive does
+])
+def test_title_in_chunks_refused_with_recursive(tmp_path, text, strategy):
+    with pytest.raises(ValueError, match="--set chunking.title_in_chunks=false"):
+        load_config(write(tmp_path, text), strategy=strategy)
+
+
+def test_recursive_from_a_titled_config_with_titles_off(tmp_path):
+    cfg = load_config(write(tmp_path, TITLED), ["chunking.title_in_chunks=false"],
+                      strategy="recursive")
+    assert (cfg.chunking.strategy, cfg.chunking.title_in_chunks) == ("recursive", False)

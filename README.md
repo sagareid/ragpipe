@@ -118,6 +118,32 @@ embedding continues on the CPU.
 taken from the chunks. Set `namespace_from_strategy: false` and `namespace` to choose one.
 Output folders can share a namespace: each deletes only its own vectors.
 
+**Titles in chunks.** Many questions name a document that the matching small chunk does not
+name. This setting starts the text of each searched chunk with the document's title:
+
+```yaml
+chunking:
+  strategy: small_to_big
+  title_in_chunks: true   # default: false
+```
+
+The title is made readable first (`DBT%20Mutual%20NDA` becomes `DBT Mutual NDA`), and no LLM is
+used. It is added to what is embedded and searched, by keyword search too. The passages sent to
+Gemini, the titles shown, `chunks.jsonl` and positions do not change. A chunk whose title has no
+letter or digit gets no title, and `title_missing: true` in its metadata.
+
+- **Reindex when you change it, either way.** Run `ragpipe index` with the same config and
+  options; `ragpipe chunk` is not needed. Every chunk is embedded again. Configs that share a
+  namespace, as `configs/legalbench.yaml` and `configs/wikipedia.yaml` do, must all be changed
+  and reindexed.
+- `search`, `ask`, `eval` and the demo page stop, before anything is sent to Gemini, when a
+  chunk they find was not indexed with the current setting: an old or a partly updated index. If
+  an indexing run was interrupted, run it again. Only the chunks a search finds are checked, so
+  a search can pass while others are still old.
+- It works with `small_to_big` only, because a `recursive` chunk is also the passage sent to
+  Gemini. With a config that has it on, `--strategy recursive` also needs
+  `--set chunking.title_in_chunks=false`.
+
 **Large deletions.** If the index would lose more than half of this folder's chunks, a run in
 a terminal pauses and asks; the default is no. A yes counts only for the numbers shown. With
 no answer (Ctrl+C or end of input) nothing is deleted and the run stays paused: answer it
@@ -561,7 +587,8 @@ log is in `data/logs/`.
 - `recursive` (simple): `RecursiveCharacterTextSplitter`; `chunk_size`, `chunk_overlap`,
   optional `separators` (a list, or `markdown`).
 - `small_to_big` (advanced): documents split into parents, parents split into children;
-  search the children, hand the parent to the LLM.
+  search the children, hand the parent to the LLM. `title_in_chunks: true` puts the document's
+  title before each searched child (see Indexing).
 
 ## Crawler notes
 

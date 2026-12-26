@@ -560,3 +560,11 @@ def test_agent_cannot_reach_evaluation(monkeypatch, tmp_path, corpus):
     payload["stages"] = ["eval"]
     out = agent_graph.invoke({"messages": [{"role": "user", "content": json.dumps(payload)}]})
     assert json.loads(out["messages"][-1].content)["status"] == "error"
+
+
+def test_an_old_index_stops_the_evaluation(bench):
+    bench.cfg.chunking.strategy = "small_to_big"
+    bench.cfg.chunking.title_in_chunks = True
+    with pytest.raises(ValueError, match="built without titles"):
+        run(bench)
+    assert len(bench.store.calls) == 1  # not retried
