@@ -113,3 +113,47 @@ def test_parent_text_counts_towards_the_limit():
     big.page_content = "x" * LIMIT
     with pytest.raises(IndexingError, match="c1"):
         prepare_chunks([child()], [big])
+
+
+# Titles in chunks
+
+
+def test_titles_off_leaves_chunks_as_they_were():
+    chunks, parents = [child(title="DBT%20NDA"), recursive(title="")], [parent()]
+    assert dumped(prepare_chunks(chunks, parents, False)) == dumped(prepare_chunks(chunks, parents))
+    [first, second] = prepare_chunks(chunks, parents)
+    assert (first.page_content, second.page_content) == ("child text", "text")
+    assert not {"title_in_chunks", "title_missing"} & {*first.metadata, *second.metadata}
+
+
+def test_title_goes_before_the_chunk_text():
+    chunks, parents = [child(title="DBT%20Mutual_NDA")], [parent()]
+    before = copy.deepcopy((chunks, parents))
+    [plain] = prepare_chunks(chunks, parents)
+    [titled] = prepare_chunks(chunks, parents, True)
+    assert titled.page_content == "DBT Mutual NDA\n\nchild text"
+    # The shown title, the parent and the positions are the same.
+    assert titled.metadata == {**plain.metadata, "title_in_chunks": True}
+    assert (chunks, parents) == before
+
+
+@pytest.mark.parametrize("meta", [{}, {"title": ""}, {"title": "___"}, {"title": None}])
+def test_no_readable_title(meta):
+    [out] = prepare_chunks([child(**meta)], [parent()], True)
+    assert out.page_content == "child text"
+    assert out.metadata["title_in_chunks"] is True and out.metadata["title_missing"] is True
+
+
+def test_the_title_counts_towards_the_limit():
+    chunks, parents = [child(title="t" * 100)], [parent()]
+    [plain] = prepare_chunks(chunks, parents)
+    chunks[0].page_content += "x" * (LIMIT - _size(plain) - 50)
+    assert len(prepare_chunks(chunks, parents)) == 1
+    with pytest.raises(IndexingError, match="c1"):
+        prepare_chunks(chunks, parents, True)
+
+
+def test_a_chunk_that_is_its_own_passage_gets_no_title():
+    """As when chunks.jsonl is left from the recursive strategy."""
+    with pytest.raises(IndexingError, match="small_to_big.*ragpipe chunk"):
+        prepare_chunks([recursive(title="NDA")], [], True)

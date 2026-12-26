@@ -42,8 +42,10 @@ class KeywordIndex:
             self._bm25 = BM25Okapi(tokens)
 
     @classmethod
-    def from_dir(cls, out_dir: Path, strategy: str) -> "KeywordIndex":
-        """The chunks in ``out_dir``, which must be of the ``strategy`` being searched."""
+    def from_dir(cls, out_dir: Path, strategy: str,
+                 title_in_chunks: bool = False) -> "KeywordIndex":
+        """The chunks in ``out_dir``, which must be of the ``strategy`` being searched, prepared
+        as for the index."""
         try:
             installed = find_spec("rank_bm25") is not None
         except ValueError:  # what find_spec raises for a module blocked in sys.modules
@@ -64,7 +66,7 @@ class KeywordIndex:
         parents_path = path.with_name("parents.jsonl")
         needs_parents = any(c.metadata.get("parent_id") is not None for c in chunks)
         parents = read_jsonl(parents_path) if needs_parents and parents_path.exists() else []
-        return cls(prepare_chunks(chunks, parents))
+        return cls(prepare_chunks(chunks, parents, title_in_chunks))
 
     def _matches(self, metadata: dict, wanted: dict[str, str]) -> bool:
         for key, value in wanted.items():

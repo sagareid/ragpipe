@@ -83,7 +83,9 @@ class Searcher:
 
     def _keyword_index(self) -> KeywordIndex:
         if self._keywords is None:
-            self._keywords = KeywordIndex.from_dir(self.cfg.output_dir, self.cfg.chunking.strategy)
+            chunking = self.cfg.chunking
+            self._keywords = KeywordIndex.from_dir(self.cfg.output_dir, chunking.strategy,
+                                                   chunking.title_in_chunks)
             store = self.cfg.vector_store
             self._keywords.lists_match = store is None or store.provider != "chroma"
         return self._keywords

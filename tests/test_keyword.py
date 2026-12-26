@@ -145,7 +145,7 @@ def test_keyword_index_built_once_and_only_for_hybrid(tmp_path, monkeypatch):
     assert loads == []
     searcher.search("data")
     searcher.search("CopAcc")
-    assert loads == [(out, "recursive")]
+    assert loads == [(out, "recursive", False)]
 
 
 def test_hybrid_writes_nothing(tmp_path):
@@ -188,3 +188,20 @@ def test_missing_package_only_matters_for_hybrid(tmp_path, monkeypatch, caplog):
     assert retrieve("data", config(tmp_path), FakeStore()) == []
     with pytest.raises(ValueError, match=r"pip install -e '\.\[index\]'"):
         retrieve("data", hybrid(tmp_path), FakeStore())
+
+
+def test_a_word_only_in_the_title_is_found(tmp_path):
+    pytest.importorskip("rank_bm25")
+    parent = doc("p", "Either party may end it.", strategy="small_to_big", level="parent")
+    kid = doc("k", "Either party may end it.", strategy="small_to_big", parent_id="p",
+              title="Kenway_NDA")
+    out = write(tmp_path, [kid])
+    write_jsonl(out / "parents.jsonl", [parent])
+    assert KeywordIndex.from_dir(out, "small_to_big").search("Kenway", 3, {}) == []
+    [(found, _)] = KeywordIndex.from_dir(out, "small_to_big", True).search("Kenway", 3, {})
+    assert found.page_content == "Kenway NDA\n\nEither party may end it."
+    assert found.metadata["parent_text"] == "Either party may end it."
+
+    cfg = config(tmp_path, strategy="small_to_big", retrieval={"mode": "hybrid"})
+    cfg.chunking.title_in_chunks = True
+    assert [d.metadata["chunk_id"] for d, _ in Searcher(cfg, FakeStore()).search("Kenway")] == ["k"]

@@ -498,3 +498,47 @@ def test_records_without_an_owner_keep_working(tmp_path, backend):
     shutil.copytree(a, b)  # that run recorded the owner
     with pytest.raises(IndexingError, match="record_manager.db"):
         run_indexing(config(b), b)
+
+
+# Titles in chunks
+
+
+def titled_config(out, on):
+    data = config(out).model_dump(mode="json")
+    data["chunking"] = {"strategy": "small_to_big", "title_in_chunks": on}
+    return Config.model_validate(data)
+
+
+def family(*sources, title="Mutual_NDA", text="the clause"):
+    """One parent and one child for each source, all with the same words and title."""
+    parents, children = [], []
+    for source in sources:
+        parent = chunk(source, f"parent: {text}", "small_to_big", level="parent", title=title)
+        parents.append(parent)
+        children.append(chunk(source, text, "small_to_big", level="child", title=title,
+                              parent_id=parent.metadata["chunk_id"]))
+    return children, parents
+
+
+def test_turning_titles_on_replaces_every_vector(tmp_path, backend):
+    children, parents = family("a", "b", "c")
+    write(tmp_path, children)
+    write_jsonl(tmp_path / "parents.jsonl", parents)
+    before = files(tmp_path)
+
+    run_indexing(titled_config(tmp_path, False), tmp_path)
+    assert backend.texts("small_to_big") == ["the clause"] * 3
+    result = run_indexing(titled_config(tmp_path, True), tmp_path)
+    assert (result.added, result.skipped, result.deleted) == (3, 0, 3)
+    assert backend.texts("small_to_big") == ["Mutual NDA\n\nthe clause"] * 3
+    assert {name: files(tmp_path)[name] for name in before} == before  # chunk files untouched
+    assert run_indexing(titled_config(tmp_path, True), tmp_path).skipped == 3
+
+
+def test_the_same_title_keeps_both_documents(tmp_path, backend):
+    children, parents = family("a", "b")
+    write(tmp_path, children)
+    write_jsonl(tmp_path / "parents.jsonl", parents)
+    assert run_indexing(titled_config(tmp_path, True), tmp_path).added == 2
+    stored = backend.stores["small_to_big"].store.values()
+    assert sorted(item["metadata"]["source"] for item in stored) == ["a", "b"]

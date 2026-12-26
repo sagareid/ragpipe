@@ -674,6 +674,16 @@ def test_load_reports_newest_per_setup(tmp_path):
     assert data.load_reports(tmp_path / "none") == []
 
 
+def test_a_report_without_title_in_chunks_is_the_setup_with_it_off(tmp_path):
+    for n, extra in enumerate([{}, {"title_in_chunks": False}, {"title_in_chunks": True}]):
+        made = report("retrieval", created=f"2026-12-2{n}T00:00:00+00:00")
+        made["chunking"].update(extra)
+        (tmp_path / "eval").mkdir(exist_ok=True)
+        (tmp_path / "eval" / f"retrieval-{n}.json").write_text(json.dumps(made), encoding="utf-8")
+    kept = data.load_reports(tmp_path / "eval")
+    assert [r["chunking"].get("title_in_chunks") for r in kept] == [False, True]
+
+
 def test_rows_show_counts_dashes_and_what_cannot_be_compared(tmp_path):
     write_report(tmp_path)
     write_report(tmp_path, mode="hybrid", hits=(1.0,))
@@ -774,7 +784,8 @@ def test_save_examples(here, examples, monkeypatch):
     assert data.load_examples(here / data.EXAMPLES_FILE) == saved
 
 
-def test_save_examples_takes_one_from_showcase(here, examples):
+@pytest.mark.parametrize("older", [False, True])  # older: written before title_in_chunks
+def test_save_examples_takes_one_from_showcase(here, examples, older):
     needs("rank_bm25")
     (here / "data" / "chunks.jsonl").write_text(json.dumps({
         "page_content": "Alpha passage.", "metadata": {
@@ -788,7 +799,9 @@ def test_save_examples_takes_one_from_showcase(here, examples):
     ids = [item.id for item in items]
     for mode, hits in (("dense", (0, 1, 1, 1, 1, 1)), ("hybrid", (1, 1, 1, 1, 1, 1))):
         made = report("retrieval", mode=mode, hits=[float(h) for h in hits], ids=ids)
-        made["chunking"] = chunking
+        made["chunking"] = dict(chunking)
+        if older:
+            del made["chunking"]["title_in_chunks"]
         folder = here / "data" / "eval"
         folder.mkdir(exist_ok=True)
         (folder / f"retrieval-{mode}.json").write_text(json.dumps(made), encoding="utf-8")

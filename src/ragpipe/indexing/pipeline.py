@@ -99,7 +99,8 @@ def _load(cfg: Config, out_dir: Path) -> _Plan:
     parents_path = out_dir / "parents.jsonl"
     needs_parents = any(chunk.metadata.get("parent_id") is not None for chunk in chunks)
     parents = read_jsonl(parents_path) if needs_parents and parents_path.exists() else []
-    plan = _Plan(prepare_chunks(chunks, parents), namespace, str(out_dir.resolve()))
+    docs = prepare_chunks(chunks, parents, cfg.chunking.title_in_chunks)
+    plan = _Plan(docs, namespace, str(out_dir.resolve()))
     # Identical chunks become one vector, so they must count once.
     plan.docs = list({plan.key(doc): doc for doc in plan.docs}.values())
     return plan

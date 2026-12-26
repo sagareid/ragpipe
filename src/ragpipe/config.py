@@ -96,6 +96,7 @@ class ChunkingConfig(_Model):
     length_fn: Literal["chars", "tokens"] = "chars"
     tokenizer: str = "Qwen/Qwen3-Embedding-0.6B"
     params: RecursiveParams | SmallToBigParams = Field(default_factory=RecursiveParams)
+    title_in_chunks: bool = False  # the document's title before each searched chunk
 
     @model_validator(mode="before")
     @classmethod
@@ -109,6 +110,14 @@ class ChunkingConfig(_Model):
         if isinstance(params, BaseModel):
             return data
         return {**data, "params": model.model_validate(params or {})}
+
+    @model_validator(mode="after")
+    def _titles_need_parents(self) -> "ChunkingConfig":
+        if self.title_in_chunks and self.strategy != "small_to_big":
+            raise ValueError("chunking.title_in_chunks works only with small_to_big, because a "
+                             "recursive chunk is also the passage sent to Gemini; add "
+                             "--set chunking.title_in_chunks=false")
+        return self
 
     @model_validator(mode="after")
     def _tokenizer_available(self) -> "ChunkingConfig":

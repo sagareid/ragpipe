@@ -286,8 +286,13 @@ def _settings(report: dict) -> list:
     return [report["retrieval"].get(name) for name in ("k", "max_sources", "filter")]
 
 
+def _chunking(report: dict) -> dict:
+    """A report made before ``chunking.title_in_chunks`` existed had it off."""
+    return {"title_in_chunks": False, **report["chunking"]}
+
+
 def _setup_key(report: dict) -> str:
-    return json.dumps([report["kind"], report["chunking"], report["search_mode"],
+    return json.dumps([report["kind"], _chunking(report), report["search_mode"],
                        report["reranker"], _settings(report), report.get("embedding_model"),
                        report.get("answer_model"), report.get("judge_model")],
                       sort_keys=True)
@@ -413,7 +418,7 @@ def _showcase_pick(cfg: Config) -> tuple[str | None, str | None, str]:
     chunking = cfg.chunking.model_dump(mode="json")
     found: dict[str, dict] = {}
     for report in sorted(reports, key=_created):
-        if (report["kind"] == "retrieval" and report["chunking"] == chunking
+        if (report["kind"] == "retrieval" and _chunking(report) == chunking
                 and _settings(report) == ours):
             found[setup_name(report["search_mode"], bool(report["reranker"]))] = report
     others = [name for name in ("hybrid", "hybrid+rerank", "dense+rerank")

@@ -10,11 +10,11 @@
 - [x] Commit: `feat: clean document titles for search`
 
 ## Task 2: Setting and indexing
-- [ ] `config.py`: add `ChunkingConfig.title_in_chunks: bool = False`. Refuse it with `recursive`; the error names `--set chunking.title_in_chunks=false` as the way out.
-- [ ] `indexing/prepare.py`: `prepare_chunks(chunks, parents, title_in_chunks=False)` writes title, blank line, chunk text, and sets `title_in_chunks: true`. With no readable title it adds no text and sets `title_missing: true` as well.
-- [ ] `indexing/pipeline.py` and `KeywordIndex.from_dir` in `query/keyword.py` pass the setting on, so dense and keyword search use the same text.
-- [ ] Tests: setting off gives output identical to today; parent text and positions do not change; `chunks.jsonl` is not modified; the size limit counts the title; keyword search finds a word that is only in the title; turning it on replaces every old vector; two documents with the same clean title both stay searchable.
-- [ ] Commit: `feat: index small chunks with their document title`
+- [x] `config.py`: add `ChunkingConfig.title_in_chunks: bool = False`. Refuse it with `recursive`; the error names `--set chunking.title_in_chunks=false` as the way out.
+- [x] `indexing/prepare.py`: `prepare_chunks(chunks, parents, title_in_chunks=False)` writes title, blank line, chunk text, and sets `title_in_chunks: true`. With no readable title it adds no text and sets `title_missing: true` as well.
+- [x] `indexing/pipeline.py` and `KeywordIndex.from_dir` in `query/keyword.py` pass the setting on, so dense and keyword search use the same text.
+- [x] Tests: setting off gives output identical to today; parent text and positions do not change; `chunks.jsonl` is not modified; the size limit counts the title; keyword search finds a word that is only in the title; turning it on replaces every old vector; two documents with the same clean title both stay searchable.
+- [x] Commit: `feat: index small chunks with their document title`
 
 ## Task 3: Stop on an old index
 - [ ] `query/retrieve.py`: `Searcher.search` checks the chunks the vector store returns, before keyword results are merged. A mismatch raises `IndexingError` with the brief's message. All searches use this method: `search`, `ask`, `eval` and the demo page.
